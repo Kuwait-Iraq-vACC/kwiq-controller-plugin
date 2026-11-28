@@ -1,7 +1,7 @@
 // kwiq_ui.hpp - the plugin's windows (plain Win32, no MFC), in kwiq_ui.cpp:
 //   * SRD Search and Event Routes, standard dialogs from kwiq.rc (IDD_SRD_SEARCH, IDD_EVENT_ROUTES)
 //   * the API key setup message box, on a thread of its own while the controller signs in to myKWIQ
-//   * the procedure notifications window (KWIQ menu > Notifications)
+//   * Notifications (KWIQ menu > Notifications), a standard dialog from kwiq.rc (IDD_NOTIFICATIONS)
 // They only reach the plugin through the data passed in and the two callbacks below (#51).
 #pragma once
 #include <windows.h>
@@ -31,7 +31,7 @@ bool KeyPromptOpen();
 bool KeyPromptReopen();                          // true once after each OK: open myKWIQ's page again
 void CloseKeyPrompt();
 
-// The notifications window: opens it (or brings it to the front), and refreshes it while it is open
+// Notifications, modal (as SRD Search): returns once it is closed. UpdateNotices refreshes it while it is open
 void ShowNotices(const std::vector<kwiq::ProcedureNotice>& items);
 void UpdateNotices(const std::vector<kwiq::ProcedureNotice>& items);
 

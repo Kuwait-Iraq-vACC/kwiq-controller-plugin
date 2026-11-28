@@ -10,6 +10,9 @@
 // copy button: today's routes for Core's event, and Copy Route String To Clipboard for the one selected.
 // 369 wide, a little wider than SRD Search was, for the longer route strings.
 //
+// Notifications: the same kind of dialog, with the same font and margins: the procedure notifications in a
+// list, the selected one's title and text, Mark read / Mark unread, Open link and Close.
+//
 // The KWIQ button's logo (#59): kwiq_logo.png scaled down by kwiq_logo.ps1 to each size the button is drawn
 // at, as 32-bit BMPs with alpha. Kept as RCDATA so the bytes are loaded exactly as written; KWIQPlugin.cpp
 // reads them and alpha-blends the logo onto the radar screen.
@@ -50,6 +53,19 @@ BEGIN
     CONTROL         "", IDC_EVT_ROUTES, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_ALIGNLEFT | WS_BORDER | WS_TABSTOP, 7, 18, 355, 150
     PUSHBUTTON      "Copy Route String To Clipboard", IDC_EVT_ROUTE_COPY, 7, 172, 110, 14, WS_DISABLED
     PUSHBUTTON      "Close", IDOK, 314, 172, 50, 14
+END
+
+IDD_NOTIFICATIONS DIALOGEX 0, 0, 469, 255
+STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "KWIQ Notifications"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LISTBOX         IDC_NT_LIST, 7, 7, 160, 222, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_BORDER | WS_TABSTOP
+    LTEXT           "", IDC_NT_TITLE, 174, 9, 288, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    EDITTEXT        IDC_NT_TEXT, 174, 20, 288, 209, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
+    PUSHBUTTON      "Mark read", IDC_NT_READ, 174, 234, 60, 14, WS_DISABLED
+    PUSHBUTTON      "Open link", IDC_NT_LINK, 238, 234, 60, 14, WS_DISABLED
+    PUSHBUTTON      "Close", IDOK, 412, 234, 50, 14
 END
 
 IDR_KWIQ_LOGO_28 RCDATA "kwiq_logo_28.bmp"
