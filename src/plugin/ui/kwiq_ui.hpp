@@ -1,10 +1,11 @@
 // kwiq_ui.hpp - the plugin's windows (plain Win32, no MFC), in kwiq_ui.cpp:
 //   * SRD Search and Event Routes, standard dialogs from kwiq.rc (IDD_SRD_SEARCH, IDD_EVENT_ROUTES)
-//   * the API key setup message box, on a thread of its own while the controller signs in to myKWIQ
+//   * the API key setup message box, modal on EuroScope's thread while the controller signs in to myKWIQ
 //   * the procedure notifications window (KWIQ menu > Notifications)
 // They only reach the plugin through the data passed in and the two callbacks below (#51).
 #pragma once
 #include <windows.h>
+#include <functional>
 #include <string>
 #include <vector>
 #include "kwiq_logic.hpp"
@@ -25,17 +26,16 @@ void ShowSrd(const std::string& adep, const std::string& ades, const std::string
 // Event Routes, modal: today's routes for Core's event
 void ShowEvent(const std::string& title, const std::vector<kwiq::EventRoute>& rows);
 
-// The API key setup box (#18): shown until CloseKeyPrompt, and again after each OK
-void ShowKeyPrompt();
-bool KeyPromptOpen();
-bool KeyPromptReopen();                          // true once after each OK: open myKWIQ's page again
+// The API key setup box (#18), modal on EuroScope's window and thread: IDOK, IDCANCEL, or 0 once
+// done() is true (checked every 250 ms) or CloseKeyPrompt is called; either closes it
+int KeyPrompt(bool first, std::function<bool()> done);
 void CloseKeyPrompt();
 
 // The notifications window: opens it (or brings it to the front), and refreshes it while it is open
 void ShowNotices(const std::vector<kwiq::ProcedureNotice>& items);
 void UpdateNotices(const std::vector<kwiq::ProcedureNotice>& items);
 
-// Closes every window and waits for the key setup box's thread; called before the plugin is unloaded
+// Closes every window, the key setup box too; called before the plugin is unloaded
 void Shutdown();
 
 } // namespace kwiq_ui
