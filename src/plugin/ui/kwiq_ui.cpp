@@ -5,11 +5,9 @@
 #include <windows.h>
 #include <shellapi.h>       // ShellExecute
 #include <commctrl.h>       // the SRD search and event routes lists (link comctl32)
-#include <atomic>
-#include <chrono>
 #include <cstring>
+#include <functional>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 #include "kwiq_res.h"       // kwiq.rc: the SRD Search and Event Routes dialogs
@@ -273,68 +271,45 @@ void ShowEvent(const std::string& title, const std::vector<kwiq::EventRoute>& ro
 // ---- Message boxes ---------------------------------------------------------------------------------
 // Every popup is a plain Windows message box, shown the way the UK Controller Plugin shows its own
 // (kwiq_win::Box: MessageBoxW, owned by EuroScope's active window, on EuroScope's thread) (#55).
-// The one exception is the API key setup: it waits while the controller signs in to myKWIQ, up to the
-// 15 minutes the listener waits, so it runs on a thread of its own and EuroScope keeps going. It is
-// not owned by EuroScope, so MB_TOPMOST keeps it in view. As UKCP's first-time setup, the first box
-// says the browser will open and OK opens it, so the browser comes to the front (no MB_SETFOREGROUND,
-// which would take it back). The box then comes back, and OK opens the page again, until the key
-// arrives; the plugin then closes it, so it can't be dismissed (#18).
-class KeySetupBox {
-public:
-    ~KeySetupBox() { Close(); }
-    bool Open() const { return running_; }
-    void Show() {
-        if (running_) return;
-        if (thread_.joinable()) thread_.join();
-        closing_ = false;
-        reopen_ = false;
-        running_ = true;
-        thread_ = std::thread(&KeySetupBox::Run, this);
-    }
-    // True once after each OK: the plugin opens myKWIQ's page again (main thread)
-    bool TakeReopen() { return reopen_.exchange(false); }
-    // Closes the box (OK, as if clicked) and waits for its thread, which takes a few milliseconds
-    void Close() {
-        closing_ = true;
-        while (running_) {                       // the box may not be up yet: ask until the thread ends
-            DWORD id = threadId_;
-            if (id) EnumThreadWindows(id, CloseBox, 0);
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        }
-        if (thread_.joinable()) thread_.join();
-    }
-
-private:
-    static BOOL CALLBACK CloseBox(HWND h, LPARAM) { PostMessageW(h, WM_COMMAND, IDOK, 0); return TRUE; }
-    void Run() {
-        threadId_ = GetCurrentThreadId();
-        try {
-            bool first = true;
-            while (!closing_) {
-                MessageBoxW(nullptr, first ?
-                            L"Select OK to open your web browser, then sign in to myKWIQ and click Connect EuroScope to connect "
-                            L"your API key.\r\n\r\nWithout it, many features of the KWIQ plugin will not work.\r\n\r\n"
-                            L"Need help? discord.kuwait-iraqvacc.net" :
-                            L"Sign in to myKWIQ in your browser and click Connect EuroScope. The link is also on your "
-                            L"clipboard.\r\n\r\nThis message closes once your API key is connected. Select OK to open the "
-                            L"page again.\r\n\r\nNeed help? discord.kuwait-iraqvacc.net",
-                            L"KWIQ API Key Setup", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
-                if (!closing_) reopen_ = true;
-                first = false;
-            }
-        } catch (...) {}
-        running_ = false;
-    }
-    std::thread thread_;
-    std::atomic<bool> running_{ false }, closing_{ false }, reopen_{ false };
-    std::atomic<DWORD> threadId_{ 0 };
-};
-static KeySetupBox gKeyBox;
-
-void ShowKeyPrompt() { gKeyBox.Show(); }
-bool KeyPromptOpen() { return gKeyBox.Open(); }
-bool KeyPromptReopen() { return gKeyBox.TakeReopen(); }
-void CloseKeyPrompt() { gKeyBox.Close(); }
+// The API key setup box is one too, as UKCP's: OK opens myKWIQ's page at once, in the same click, so
+// Windows lets the browser come to the front. It waits while the controller signs in, so a timer
+// (dispatched by the box's own message loop) checks every 250 ms whether the key has arrived, and
+// then closes it (#18).
+static const wchar_t kKeyTitle[] = L"KWIQ API Key Setup";
+static std::function<bool()> gKeyDone;
+static bool gKeyClosed = true;                        // true whenever no box is up
+static BOOL CALLBACK CloseKeyBox(HWND h, LPARAM) {
+    wchar_t title[64] = L"";
+    GetWindowTextW(h, title, 64);
+    if (!wcscmp(title, kKeyTitle)) PostMessageW(h, WM_COMMAND, IDOK, 0);
+    return TRUE;
+}
+void CloseKeyPrompt() {
+    if (gKeyClosed) return;
+    gKeyClosed = true;
+    EnumThreadWindows(GetCurrentThreadId(), CloseKeyBox, 0);
+}
+static void CALLBACK KeyTimer(HWND, UINT, UINT_PTR, DWORD) {
+    if (gKeyDone && gKeyDone()) CloseKeyPrompt();
+}
+int KeyPrompt(bool first, std::function<bool()> done) {
+    gKeyDone = std::move(done);
+    gKeyClosed = false;
+    UINT_PTR timer = SetTimer(nullptr, 0, 250, KeyTimer);
+    int r = MessageBoxW(GetActiveWindow(), first ?
+                        L"Select OK to open your web browser, then sign in to myKWIQ and click Connect EuroScope to "
+                        L"connect your API key.\r\n\r\nWithout it, many features of the KWIQ plugin will not work.\r\n\r\n"
+                        L"Need help? discord.kuwait-iraqvacc.net" :
+                        L"Sign in to myKWIQ in your browser and click Connect EuroScope. The link is also on your "
+                        L"clipboard.\r\n\r\nThis message closes once your API key is connected. Select OK to open the "
+                        L"page again.\r\n\r\nNeed help? discord.kuwait-iraqvacc.net",
+                        kKeyTitle, MB_OKCANCEL | MB_ICONINFORMATION);
+    KillTimer(nullptr, timer);
+    gKeyDone = nullptr;
+    bool closed = gKeyClosed;
+    gKeyClosed = true;                                   // no box up now: CloseKeyPrompt does nothing
+    return closed ? 0 : r;
+}
 
 // ---- Procedure notifications window (KWIQ menu > Notifications) --------------------------------
 // The list on the left (unread first marked *), the selected one's text on the right, and Mark read /
@@ -457,7 +432,7 @@ void UpdateNotices(const std::vector<kwiq::ProcedureNotice>& items) {
 void Shutdown() {
     if (gNotices.hwnd) DestroyWindow(gNotices.hwnd);
     if (gNoticesReg && gMod) { UnregisterClassA(kNoticesClass, gMod); gNoticesReg = false; }
-    gKeyBox.Close();                                     // its thread must end before the plugin does
+    CloseKeyPrompt();
 }
 
 } // namespace kwiq_ui
