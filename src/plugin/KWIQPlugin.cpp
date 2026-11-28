@@ -808,10 +808,10 @@ public:
         return out;
     }
     void OpenNotices() {
-        // Called from the window's WndProc, so nothing may escape into Windows (#45)
+        // Called from the dialog's procedure, so nothing may escape into Windows (#45)
         kwiq_ui::gOnMarkRead = [](const std::string& id, bool read) { try { if (gPlugin) gPlugin->MarkRead(id, read); } catch (...) {} };
+        noticesDue_ = true;                                          // fetch them again (the dialog then updates)
         kwiq_ui::ShowNotices(NoticesForMe());
-        noticesDue_ = true;                                          // and fetch them again
     }
     // Mark read / Mark unread: shown at once, and Core is told (POST or DELETE /notifications/<id>/read)
     void MarkRead(const std::string& id, bool read) {
