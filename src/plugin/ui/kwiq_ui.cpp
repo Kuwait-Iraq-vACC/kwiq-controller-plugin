@@ -275,7 +275,8 @@ void ShowEvent(const std::string& title, const std::vector<kwiq::EventRoute>& ro
 // (kwiq_win::Box: MessageBoxW, owned by EuroScope's active window, on EuroScope's thread) (#55).
 // The one exception is the API key setup: it waits while the controller signs in to myKWIQ, up to the
 // 15 minutes the listener waits, so it runs on a thread of its own and EuroScope keeps going. It is
-// not owned by EuroScope, so MB_SETFOREGROUND | MB_TOPMOST keep it in front. OK opens the page again
+// not owned by EuroScope, so MB_TOPMOST keeps it in view. No MB_SETFOREGROUND: the browser opened with
+// it must get the focus, not this box. OK opens the page again
 // and the box comes back until the key arrives; the plugin then closes it, so it can't be dismissed (#18).
 class KeySetupBox {
 public:
@@ -312,7 +313,7 @@ private:
                             L"Sign in to myKWIQ in your browser and click Connect EuroScope. The link is also on your "
                             L"clipboard.\r\n\r\nThis message closes once your API key is connected. Select OK to open the "
                             L"page again.\r\n\r\nNeed help? discord.kuwait-iraqvacc.net",
-                            L"KWIQ API Key Setup", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
+                            L"KWIQ API Key Setup", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
                 if (!closing_) reopen_ = true;
             }
         } catch (...) {}
