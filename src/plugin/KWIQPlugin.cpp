@@ -1137,8 +1137,7 @@ private:
                 "Plugin, then: .kwiq key <your key>. Need help? discord.kuwait-iraqvacc.net", true);
             return;
         }
-        kwiq_ui::ShowKeyPrompt();   // the box first, so the browser opens in front of it
-        OpenConnectPage();
+        kwiq_ui::ShowKeyPrompt();   // as UKCP: the browser opens when OK is clicked, so it comes to the front
     }
     void OpenConnectPage() {
         if (!keyLink_.Running()) return;
@@ -1146,7 +1145,6 @@ private:
         std::string url = std::string(MYKWIQ_CONNECT_URL) + "?port=" + std::to_string(keyLink_.Port()) + "&state=" + keyLink_.State() + "&v=2";
         // Wine (EuroScope on a Mac or Linux) hands the link to the system browser; if no browser opens,
         // there or on Windows, the link is on the clipboard to paste in by hand (never in the chat)
-        AllowSetForegroundWindow(ASFW_ANY);   // a browser that is already running may then come to the front
         bool opened = (INT_PTR)ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
         kwiq_ui::CopyToClipboard(nullptr, url);
         if (!opened) Msg("Your browser could not be opened. The link is on your clipboard: paste it into your browser.", true);
@@ -1161,7 +1159,7 @@ private:
         }
         // The listener gives up after 15 minutes; the setup stays, so start a new one for the next OK
         if (kwiq_ui::KeyPromptOpen() && !keyLink_.Running()) keyLink_.Start();
-        if (kwiq_ui::KeyPromptReopen()) OpenConnectPage();   // OK in the setup box: the page again
+        if (kwiq_ui::KeyPromptReopen()) OpenConnectPage();   // OK in the setup box: the page
         if (now - startedAt_ < 5) return;                    // let EuroScope settle first
 
         std::string reason;

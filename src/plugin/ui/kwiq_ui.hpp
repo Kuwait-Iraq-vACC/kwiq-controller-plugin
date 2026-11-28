@@ -28,7 +28,7 @@ void ShowEvent(const std::string& title, const std::vector<kwiq::EventRoute>& ro
 // The API key setup box (#18): shown until CloseKeyPrompt, and again after each OK
 void ShowKeyPrompt();
 bool KeyPromptOpen();
-bool KeyPromptReopen();                          // true once after each OK: open myKWIQ's page again
+bool KeyPromptReopen();                          // true once after each OK: open myKWIQ's page
 void CloseKeyPrompt();
 
 // The notifications window: opens it (or brings it to the front), and refreshes it while it is open
