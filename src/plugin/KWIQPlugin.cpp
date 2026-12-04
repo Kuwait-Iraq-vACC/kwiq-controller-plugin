@@ -1511,7 +1511,46 @@ private:
         EuroScopePlugIn::CRadarTargetPositionData pos = rt.GetPosition();
         a.groundSpeed = pos.GetReportedGS();
         a.altitude = pos.GetFlightLevel();
+        if (a.fromOrigin == 0.0) a.fromOrigin = kwiq::squawk::FromOrigin(0.0, DistanceToAirport(pos.GetPosition(), a.origin));
         return true;
+    }
+    // nm from a position to an airport in the sector file, or -1 if it isn't there
+    double DistanceToAirport(const EuroScopePlugIn::CPosition& from, const std::string& icao) {
+        if (icao.empty()) return -1;
+        for (auto el = SectorFileElementSelectFirst(EuroScopePlugIn::SECTOR_ELEMENT_AIRPORT); el.IsValid();
+             el = SectorFileElementSelectNext(el, EuroScopePlugIn::SECTOR_ELEMENT_AIRPORT)) {
+            EuroScopePlugIn::CPosition p;
+            if (el.GetName() && kwiq::Upper(kwiq::Trim(el.GetName())) == icao && el.GetPosition(&p, 0)) return from.DistanceTo(p);
+        }
+        return -1;
+    }
+    // Callsign and code of every aircraft on the scope: the code controllers assigned, and the one it squawks
+    std::vector<std::pair<std::string, std::string>> SquawksInUse() {
+        std::vector<std::pair<std::string, std::string>> v;
+        for (auto f = FlightPlanSelectFirst(); f.IsValid(); f = FlightPlanSelectNext(f))
+            if (f.GetCallsign() && f.GetControllerAssignedData().GetSquawk())
+                v.push_back({ f.GetCallsign(), f.GetControllerAssignedData().GetSquawk() });
+        for (auto rt = RadarTargetSelectFirst(); rt.IsValid(); rt = RadarTargetSelectNext(rt))
+            if (rt.GetCallsign() && rt.GetPosition().IsValid() && rt.GetPosition().GetSquawk())
+                v.push_back({ rt.GetCallsign(), rt.GetPosition().GetSquawk() });
+        return v;
+    }
+    // Core's code is already on another aircraft: ask for a new one (as Recycle does), a few times, then leave it to
+    // the controller. The code the aircraft had before the first request is kept, so giving up can put it back.
+    void SquawkClash(EuroScopePlugIn::CFlightPlan& fp, const kwiq::squawk::Aircraft& a, const SqResult& r,
+                     const std::string& holder, std::time_t now) {
+        using namespace kwiq::squawk;
+        bool again = AskAgainAfterClash(++sqClashes_[r.callsign]);
+        kwiq::log::Write("SQUAWK", { { "cs", r.callsign }, { "clash", r.squawk }, { "with", holder }, { "next", again ? "ask" : "give-up" } });
+        Aircraft before = a;
+        before.squawk = r.previous;
+        if (again && SquawkRequest(fp, before, false, r.manual)) return;
+        sqClashes_.erase(r.callsign);
+        sqRetryAt_[r.callsign] = now + SQ_RETRY_SECONDS;
+        SquawkUnhold(fp, r.previous);
+        std::string why = "Core kept giving " + r.callsign + " codes already in use (" + r.squawk + " is on " + holder + ")";
+        if (r.manual) Msg(why + ": set one by hand.", true);
+        else SetError("Squawk", why + ". It is asked again in a minute, or set one by hand.");
     }
     // Remembered first, so EuroScope's report of the new code is known to be the plugin's own
     void SetSquawk(EuroScopePlugIn::CFlightPlan& fp, std::string code, bool byHand) {
@@ -1704,6 +1743,9 @@ private:
             auto codes = SquawkCodes();
             const kwiq::squawk::CodeList none;
             if (kwiq::squawk::AnswerWanted(r.manual, u, a, st == sqStored_.end() ? nullptr : &st->second, codes ? *codes : none)) {
+                std::string holder = kwiq::squawk::CodeHolder(r.squawk, r.callsign, SquawksInUse());
+                if (!holder.empty()) { SquawkClash(fp, a, r, holder, now); continue; }
+                sqClashes_.erase(r.callsign);
                 kwiq::log::Write("SQUAWK", { { "cs", r.callsign }, { "result", "set" }, { "code", r.squawk } });
                 SetSquawk(fp, r.squawk, r.byHand);
                 continue;
@@ -2354,6 +2396,7 @@ private:
     std::unordered_map<std::string, kwiq::squawk::Stored> sqStored_;   // main thread only
     std::unordered_set<std::string> sqBusy_;                        // main thread only: callsigns waiting for Core
     std::unordered_map<std::string, std::time_t> sqRetryAt_;        // main thread only: not before, after Core failed
+    std::unordered_map<std::string, int> sqClashes_;                // main thread only: Core's codes already in use, in a row
     kwiq::log::Changes sqLogChanges_;                               // main thread only: squawk decisions already logged
     std::unordered_set<std::string> sqAsked_;                       // main thread only: callsigns the plugin asked Core for
     kwiq::log::Changes fpcLog_;                                     // under mu_: FPC results already logged

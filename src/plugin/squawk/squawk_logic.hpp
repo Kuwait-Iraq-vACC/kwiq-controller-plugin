@@ -187,6 +187,27 @@ inline Action Decide(const User& u, const Aircraft& a, const Stored* s, const Co
     return Action::None;
 }
 
+// EuroScope's distance from the departure airport is exactly 0 until it has worked one out, and for some flight
+// plans it never does (QTR1083 at OKKK kept 0000 for 9 minutes): then the plugin's own, from the radar position to
+// the sector file's airport (negative: not worked out, the airport isn't in the sector file). Without either it
+// stays 0, so Possible() still waits.
+inline double FromOrigin(double euroscope, double own) {
+    return euroscope != 0.0 || own < 0 ? euroscope : own;
+}
+
+// Core only knows the codes it handed out, so it can give one another aircraft already has (set by another
+// controller, a sweatbox scenario, or a scope on another network). inUse: callsign and code of every aircraft on
+// the scope, assigned or squawked. The callsign of another one with the code, or empty.
+inline std::string CodeHolder(const std::string& code, const std::string& self,
+                              const std::vector<std::pair<std::string, std::string>>& inUse) {
+    for (const auto& [cs, c] : inUse)
+        if (cs != self && c == code) return cs;
+    return "";
+}
+constexpr int CLASH_RETRIES = 2;                       // new codes asked for after the first one clashed
+// The clashes counts the one just seen: ask Core for another code, or give up
+inline bool AskAgainAfterClash(int clashes) { return clashes <= CLASH_RETRIES; }
+
 // ---- what the plugin remembers (UKCP StoredFlightplan) -------------------------------------------
 // Every look at a flight plan. A new plan makes the plugin automatic again for it (UKCP: until the plan changes).
 inline void Remember(Stored& st, const Aircraft& a) {

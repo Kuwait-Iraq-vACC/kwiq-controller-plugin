@@ -588,6 +588,19 @@ int main() {
         CHECK(Decide(twr, a, nullptr, codes) == Action::None);
         a = gnd; a.altitude = 0;                                    // no position yet
         CHECK(Decide(twr, a, nullptr, codes) == Action::None);
+        // EuroScope's distance stuck at 0 (QTR1083 kept 0000): the plugin's own from the sector file's airport
+        a = gnd; a.fromOrigin = 0.0;
+        CHECK(Decide(twr, a, nullptr, codes) == Action::None);      // neither: still waits
+        CHECK(FromOrigin(0.0, -1) == 0.0 && FromOrigin(3.2, 0.8) == 3.2 && FromOrigin(0.0, 0.8) == 0.8);
+        a.fromOrigin = FromOrigin(0.0, 0.8);                        // at the gate
+        CHECK(Decide(twr, a, nullptr, codes) == Action::Assign);
+        a.fromOrigin = FromOrigin(0.0, 310);                        // on the ground at another airport: nothing
+        CHECK(Decide(twr, a, nullptr, codes) == Action::None);
+        // Core's code already on another aircraft (A6EJD got OMS226's 1453): ask twice more, then give up
+        const std::vector<std::pair<std::string, std::string>> inUse = { { "OMS226", "1453" }, { "A6EJD", "1453" }, { "KAC103", "7000" } };
+        CHECK(CodeHolder("1453", "A6EJD", inUse) == "OMS226" && CodeHolder("1454", "A6EJD", inUse).empty());
+        CHECK(CodeHolder("1453", "OMS226", { { "OMS226", "1453" } }).empty() && CodeHolder("1453", "A6EJD", {}).empty());
+        CHECK(AskAgainAfterClash(1) && AskAgainAfterClash(2) && !AskAgainAfterClash(3));
         CHECK(Decide(obs, gnd, nullptr, codes) == Action::None);
         a = gnd; a.vfr = true; a.destination = "OKBK";              // VFR circuits: an ordinary code, Core picks the range
         CHECK(Decide(twr, a, nullptr, codes) == Action::Assign);
