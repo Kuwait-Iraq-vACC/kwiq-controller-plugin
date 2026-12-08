@@ -107,12 +107,29 @@ struct Result {
     bool byRoute = false;                               // the SID had no rules (or there was none): found by the route
     bool noSid = false;                                 // the flight plan has no SID set yet
     std::vector<Fail> fails;
+    std::vector<std::string> reasons;                   // why, one per fail, in the same order
     std::vector<std::string> notes;                     // what was checked, for Explain FPC result
     std::string checkedTo;                              // the FIR exit point the route was checked up to
     bool Passed() const { return checked && fails.empty(); }
     // VFPC shows the forbidden-level failure in yellow when it is the only one
     bool WarningOnly() const { return fails.size() == 1 && fails[0] == Fail::Forbidden; }
 };
+
+inline void Failed(Result& r, Fail f, std::string why) { r.fails.push_back(f); r.reasons.push_back(std::move(why)); }
+// The title of each failure in Explain FPC result (as the UK's VFPC: "RTE - Route Validation")
+inline const char* Title(Fail f) {
+    switch (f) {
+    case Fail::Sid:        return "SID";
+    case Fail::Route:      return "Route";
+    case Fail::Engine:     return "Engine type";
+    case Fail::Direction:  return "Level direction";
+    case Fail::Min:        return "Minimum level";
+    case Fail::Max:        return "Maximum level";
+    case Fail::Forbidden:  return "Level not allowed";
+    case Fail::Navigation: return "Navigation equipment";
+    }
+    return "Flight plan";
+}
 
 // Every element of `want` in `filed`, one after the other (VFPC: the route string contains it)
 inline bool ContainsRun(const std::vector<std::string>& filed, const std::vector<std::string>& want) {
@@ -156,51 +173,83 @@ inline void Apply(const Condition& c, const Flight& f, Result& r) {
         std::string list;
         bool ok = false;
         for (const auto& e : c.engines) { list += (list.empty() ? "" : ",") + e; if (e[0] == f.engine) ok = true; }
-        if (!ok) { r.fails.push_back(Fail::Engine); r.notes.push_back("engine type " + std::string(1, f.engine ? f.engine : '?') + " is not " + list); }
+        if (!ok) Failed(r, Fail::Engine, "engine type " + std::string(1, f.engine ? f.engine : '?') + " filed, only " + list + " allowed.");
     }
     bool even = EvenLevel(f.rflFt);
     if (c.direction == "EVEN" || c.direction == "ODD") {
-        if (even != (c.direction == "EVEN")) {
-            r.fails.push_back(Fail::Direction);
-            r.notes.push_back(FlStr(f.rflFt) + " is " + (even ? "even" : "odd") + ", the SID needs " + Lower(c.direction));
-        } else r.notes.push_back(Lower(c.direction));
+        if (even != (c.direction == "EVEN"))
+            Failed(r, Fail::Direction, FlStr(f.rflFt) + " is " + (even ? "even" : "odd") + ", this route needs an " + Lower(c.direction) + " level.");
+        else r.notes.push_back(Lower(c.direction));
     } else if (c.direction != "ANY") {
-        r.fails.push_back(Fail::Direction);
-        r.notes.push_back("the rule's direction " + c.direction + " is not EVEN, ODD or ANY");
+        Failed(r, Fail::Direction, "the rule's direction " + c.direction + " is not EVEN, ODD or ANY: tell the vACC.");
     }
-    if (c.minFl > 0 && fl < c.minFl) { r.fails.push_back(Fail::Min); r.notes.push_back(FlStr(f.rflFt) + " is below FL" + std::to_string(c.minFl)); }
-    if (c.maxFl > 0 && fl > c.maxFl) { r.fails.push_back(Fail::Max); r.notes.push_back(FlStr(f.rflFt) + " is above FL" + std::to_string(c.maxFl)); }
-    if (std::find(c.forbidden.begin(), c.forbidden.end(), fl) != c.forbidden.end()) {
-        r.fails.push_back(Fail::Forbidden);
-        r.notes.push_back(FlStr(f.rflFt) + " is not allowed");
-    }
-    if (!c.navigation.empty() && (!f.capability || c.navigation.find(f.capability) == std::string::npos)) {
-        r.fails.push_back(Fail::Navigation);
-        r.notes.push_back("equipment " + std::string(1, f.capability ? f.capability : '?') + " is not one of " + c.navigation);
-    }
+    if (c.minFl > 0 && fl < c.minFl) Failed(r, Fail::Min, FlStr(f.rflFt) + " is below the minimum FL" + std::to_string(c.minFl) + ".");
+    if (c.maxFl > 0 && fl > c.maxFl) Failed(r, Fail::Max, FlStr(f.rflFt) + " is above the maximum FL" + std::to_string(c.maxFl) + ".");
+    if (std::find(c.forbidden.begin(), c.forbidden.end(), fl) != c.forbidden.end())
+        Failed(r, Fail::Forbidden, FlStr(f.rflFt) + " is not allowed on this route.");
+    if (!c.navigation.empty() && (!f.capability || c.navigation.find(f.capability) == std::string::npos))
+        Failed(r, Fail::Navigation, "equipment code " + std::string(1, f.capability ? f.capability : '?') + " filed, needs one of " + c.navigation + ".");
 }
 
-// The airway runs the airport's rules allow for a destination, for the RTE failure: "A B C / D E F", at most 6
-inline std::string ValidRoutes(const AirportRules& ar, const std::string& dest) {
-    std::vector<std::string> seen;
-    size_t more = 0;
-    for (const auto& key : ar.order)
-        for (const auto& c : ar.sids.at(key)) {
+// The airway runs the rules under `keys` allow for a destination, each once, in Core's order
+inline std::vector<std::vector<std::string>> PermittedRuns(const AirportRules& ar, const std::vector<std::string>& keys,
+                                                           const std::string& dest) {
+    std::vector<std::vector<std::string>> runs;
+    for (const auto& key : keys) {
+        auto it = ar.sids.find(key);
+        if (it == ar.sids.end()) continue;
+        for (const auto& c : it->second) {
             bool destOk = c.destinations.empty();
             for (const auto& d : c.destinations) if (dest.compare(0, d.size(), d) == 0) destOk = true;
             if (!destOk) continue;
-            for (const auto& a : c.airways) {
-                if (a.size() == 1 && a[0] == "DCT") continue;
-                std::string run;
-                for (const auto& t : a) run += (run.empty() ? "" : " ") + t;
-                if (std::find(seen.begin(), seen.end(), run) != seen.end()) continue;
-                if (seen.size() < 6) seen.push_back(run); else more++;
-            }
+            for (const auto& a : c.airways)
+                if (!(a.size() == 1 && a[0] == "DCT") && std::find(runs.begin(), runs.end(), a) == runs.end()) runs.push_back(a);
         }
-    std::string out;
-    for (const auto& s : seen) out += (out.empty() ? "" : " / ") + s;
-    if (more) out += " / +" + std::to_string(more) + " more";
-    return out;
+    }
+    return runs;
+}
+inline std::string Joined(const std::vector<std::string>& v) {
+    std::string s;
+    for (const auto& t : v) s += (s.empty() ? "" : " ") + t;
+    return s;
+}
+// Why no permitted route fits, as the UK's VFPC: where the filed route leaves the permitted route it follows
+// furthest ("Expected PASIP after L200, found DAXEN"), then examples: that route and those from the same point
+// first. `filed` is the route as checked (up to the FIR exit `checkedTo`, if any).
+constexpr size_t kExamples = 3;
+inline std::string RouteWhy(const std::vector<std::vector<std::string>>& runs, const std::vector<std::string>& filed,
+                            const std::string& checkedTo) {
+    const std::vector<std::string>* best = nullptr;
+    size_t matched = 0, at = 0;
+    for (const auto& run : runs)
+        for (size_t i = 0; i < filed.size(); i++) {
+            size_t k = 0;
+            while (k < run.size() && i + k < filed.size() && filed[i + k] == run[k]) k++;
+            if (k > matched && k < run.size()) { best = &run; matched = k; at = i + k; }
+        }
+    std::string s;
+    if (best) {
+        std::string found = at < filed.size() ? filed[at]
+                          : checkedTo.empty() ? "the end of the route" : "nothing more before the FIR exit " + checkedTo;
+        s = "Expected " + (*best)[matched] + " after " + (*best)[matched - 1] + ", found " + found + ".";
+    } else {
+        std::vector<std::string> start(filed.begin(), filed.begin() + (std::ptrdiff_t)std::min<size_t>(3, filed.size()));
+        s = start.empty() ? "No route filed." : "Filed " + Joined(start) + (filed.size() > 3 ? " ..." : "") +
+                                                ", which joins none of the permitted routes.";
+    }
+    // examples: the nearest route, the others sharing its start, then the rest
+    std::vector<const std::vector<std::string>*> order;
+    if (best) order.push_back(best);
+    for (int pass = 0; pass < 2; pass++)
+        for (const auto& run : runs) {
+            if (&run == best) continue;
+            bool same = best && run.front() == best->front();
+            if (same == (pass == 0)) order.push_back(&run);
+        }
+    std::string ex;
+    for (size_t i = 0; i < order.size() && i < kExamples; i++) ex += (i ? " / " : "") + Joined(*order[i]);
+    if (order.size() > kExamples) ex += ", +" + std::to_string(order.size() - kExamples) + " more";
+    return s + (ex.empty() ? "" : " Permitted: " + ex + ".");
 }
 
 // VFPC validizeSid, with two differences so that valid flight plans pass:
@@ -216,7 +265,7 @@ inline Result Check(const Rules& rules, const Flight& f) {
     if (apt == rules.end()) return r;                   // no rules for the airport: nothing to show
     r.checked = true;
     const AirportRules& ar = apt->second;
-    auto fail = [&r](Fail x, const std::string& why) { r.fails.push_back(x); r.notes.push_back(why); return r; };
+    auto fail = [&r](Fail x, const std::string& why) { Failed(r, x, why); return r; };
 
     // SESRU1A -> SESRU and 1A; a SID with no number is no SID, except VCT (vectors)
     std::string sid = Upper(Trim(f.sid)), point, suffix;
@@ -252,7 +301,9 @@ inline Result Check(const Rules& rules, const Flight& f) {
             for (const auto& c : own->second)
                 if (Fits(c, suffix, dest, filed, hasDct, viaDest, viaAirway)) return decide(point, c);
             r.sidPoint = point;
-            return fail(Fail::Sid, "no rule for SID " + point + " fits this destination and route");
+            auto runs = PermittedRuns(ar, { point }, dest);
+            return fail(Fail::Sid, runs.empty() ? "no rule for SID " + point + " covers destination " + dest + "."
+                                                : "SID " + point + ": " + RouteWhy(runs, filed, r.checkedTo));
         }
     }
 
@@ -278,15 +329,15 @@ inline Result Check(const Rules& rules, const Flight& f) {
     // Nothing fits: the route is wrong (RTE), not the SID. Many airports (all of ORBB's) have no SID rules at all.
     r.byRoute = false;
     if (!r.noSid) r.sidPoint = point;
-    std::string why = "route not valid out of " + apt->first;
-    std::string valid = ValidRoutes(ar, dest);
-    why += valid.empty() ? ": it fits none of the airport's rules" : ", it must follow one of: " + valid;
-    fail(Fail::Route, why);
+    auto runs = PermittedRuns(ar, ar.order, dest);
+    fail(Fail::Route, runs.empty() ? "no permitted route out of " + apt->first + " to " + dest + " in the rules."
+                                   : RouteWhy(runs, filed, r.checkedTo));
     if (!r.noSid) r.notes.push_back("SID " + point + " has no rules of its own");
     return r;
 }
 
-// Explain FPC result (VFPC checkFPDetail)
+// Explain FPC result (VFPC checkFPDetail): a summary line, then a line per failure ("RTE - Route: ..."),
+// separated by '\n' (each is its own line in the KWIQ FPC chat tab)
 inline std::string Explain(const Result& r, const Flight& f) {
     std::string head = Upper(f.origin) + " -> " + Upper(f.destination) + " " + (f.rflFt > 0 ? FlStr(f.rflFt) : "FL---");
     if (r.vfr) return head + ": VFR, not checked.";
@@ -298,7 +349,10 @@ inline std::string Explain(const Result& r, const Flight& f) {
     if (r.byRoute) notes.push_back(std::string(r.noSid ? "no SID set, " : "") + "rules for " + r.sidPoint + " by the route");
     notes.insert(notes.end(), r.notes.begin(), r.notes.end());
     for (size_t i = 0; i < notes.size(); i++) s += (i ? ", " : " (") + notes[i];
-    return s + (notes.empty() ? "." : ").");
+    s += notes.empty() ? "." : ").";
+    for (size_t i = 0; i < r.fails.size(); i++)
+        s += std::string("\n") + Code(r.fails[i]) + " - " + Title(r.fails[i]) + ": " + (i < r.reasons.size() ? r.reasons[i] : "");
+    return s;
 }
 
 } // namespace kwiq::fpc
