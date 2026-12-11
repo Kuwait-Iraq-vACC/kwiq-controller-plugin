@@ -97,7 +97,7 @@ Who provides which service at each airport is worked out top-down (`src/plugin/o
 - Who is online follows EuroScope's controller updates and disconnects, and only the airports a change can affect are worked out again. Logging off clears it.
 
 ## Procedure notifications
-Staff post procedure updates in Core (Filament) for a group of airports. KWIQ menu > Notifications (or `.kwiq notifications`) lists those for the airports where you provide a service (see Top-down and airfield ownership; all of them when not logged on), with Mark read / Mark unread and Open link (only for an http(s) link); read state is kept in Core per API key. At logon, and whenever new ones arrive, a flashing `KWIQ_NOTIFICATIONS` tab says how many are unread for your position.
+Staff post procedure updates in Core (Filament) for a group of airports. KWIQ menu > Notifications (or `.kwiq notifications`) opens a standard Windows dialog, as SRD Search and Event Routes are, listing those for the airports where you provide a service (see Top-down and airfield ownership; all of them when not logged on), with Mark read / Mark unread and Open link (only for an http(s) link); read state is kept in Core per API key. At logon, and whenever new ones arrive, a flashing `KWIQ_NOTIFICATIONS` tab says how many are unread for your position.
 - `GET /api/plugin/notifications`: `NOTICE|<id>|<airports, comma separated>|<published>|<read 0/1>|<title>|<link>|<text, \n for new lines>`
 - `POST` / `DELETE /api/plugin/notifications/<id>/read`: mark read / unread
 - Core pushes any event on the public `notifications` channel when there are new ones; the plugin also asks every 5 minutes either way.
