@@ -31,6 +31,9 @@ constexpr int kAnnotations = 9;                       // EuroScope's flight stri
 constexpr int kVchRequestAnnotation = 2;              // VCH's, unused (its requests are kept in the plugin)
 constexpr std::time_t kEchoSeconds = 3;               // waiting for EuroScope to report a scratchpad write
 constexpr std::time_t kCooldownSeconds = 30;          // between two syncs
+// Sync only sends: right after logon EuroScope is still receiving everyone's data, so what it holds may be
+// older than theirs (a ground status sent then could set someone else's back)
+constexpr std::time_t kLogonWaitSeconds = 120;
 constexpr size_t kParallel = 10;                      // aircraft whose scratchpad is written at a time
 constexpr std::time_t kRequestMaxAge = 3600;          // a synced request older than this is ignored
 

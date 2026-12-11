@@ -1655,7 +1655,7 @@ private:
         bool net = ct == EuroScopePlugIn::CONNECTION_TYPE_DIRECT || ct == EuroScopePlugIn::CONNECTION_TYPE_VIA_PROXY ||
                    ct == EuroScopePlugIn::CONNECTION_TYPE_SWEATBOX;
         EuroScopePlugIn::CController me = ControllerMyself();
-        return net && me.IsValid() && me.IsController();
+        return net && connected_ && me.IsValid() && me.IsController();   // connected_: connectedAt_ is this logon's
     }
     bool ProvidesAt(const std::string& icao, kwiq::ownership::ServiceType type) {
         return !icao.empty() && ownership_.Providers().ServiceProvidedAtAirfieldByUser(kwiq::Upper(icao), type);
@@ -1692,6 +1692,12 @@ private:
         std::time_t now = std::time(nullptr);
         if (!SyncAllowed()) { Msg("Sync works only when connected as a controller.", true); return; }
         if (sync_.Busy()) { Msg("A sync is still running (.kwiq sync stop ends it).", false); return; }
+        if (now - connectedAt_ < kLogonWaitSeconds) {
+            Msg("Sync sends YOUR strip data to the controllers already online; it does not fetch theirs. Your EuroScope "
+                "receives theirs by itself after logon, so there is nothing to sync now (allowed " +
+                std::to_string(kLogonWaitSeconds - (now - connectedAt_)) + " s from now). To get theirs, ask them to run .kwiq sync.", false);
+            return;
+        }
         if (now - syncLast_ < kCooldownSeconds) {
             Msg("Synced " + std::to_string(now - syncLast_) + " s ago: wait " + std::to_string(kCooldownSeconds - (now - syncLast_)) +
                 " s before syncing again.", false);

@@ -206,7 +206,7 @@ Errors may carry `ERROR|<message>` in the body, which the plugin shows. A code C
 - Aircraft you track: cleared and temporary altitude, speed, Mach, rate, heading and direct-to, each only when it is set, and the strip annotations (hold short, cleared to land, reminders).
 - Hold short at your departure airfield and cleared to land at your arrival airfield, on aircraft nobody tracks.
 
-Other KWIQ plugins take a synced request only if it is newer than their own and the aircraft has not moved past it on the ground. Nothing is sent in reduced mode, when not connected as a controller, or within 30 seconds of the last sync; `.kwiq sync stop` puts every scratchpad back at once. Each sync is in the log (`SYNC`).
+Other KWIQ plugins take a synced request only if it is newer than their own and the aircraft has not moved past it on the ground. Sync only sends: it never fetches what others hold, which your EuroScope receives by itself after logon. So it is refused for the first 2 minutes after logon, when what your EuroScope holds may still be older than theirs, and says so. Nothing is sent in reduced mode, when not connected as a controller, or within 30 seconds of the last sync; `.kwiq sync stop` puts every scratchpad back at once. Each sync is in the log (`SYNC`).
 ## The plugin's log
 
 The plugin keeps its own log, next to `KWIQPlugin.dll` in the sector file package (or `%LOCALAPPDATA%\KWIQ\logs` if that folder can't be written to): `KWIQPlugin-YYYYMMDD.log`, one file per UTC day, at most 20 MB each, kept for 7 days. `.kwiq log` opens the folder. One line per event, `HH:MM:SS.mmm AREA key=value ... | text` in UTC, so a log sent in can be filtered by aircraft (`cs=`) or area:
