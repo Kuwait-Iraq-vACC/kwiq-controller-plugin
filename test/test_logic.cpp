@@ -354,7 +354,12 @@ int main() {
         CHECK(r.fails.size() == 1 && r.fails[0] == Fail::Route);
         CHECK(Explain(r, o) == "ORBI -> LTBA FL330: failed.\n"
                                "RTE - Route: Expected B411 after NOLDO, found UM999. Permitted: NOLDO B411 PAXAT / "
-                               "NAMDI M860 NINVA / TAGRU L718 KABAN.");
+                               "NAMDI M860 NINVA / TAGRU L718 KABAN.\n"
+                               "Check the SRD as well: KWIQ menu > SRD Search, with the aircraft selected.");
+        {   // only a failed result points to the SRD
+            Flight ok = o; ok.route = "NOLDO B411 PAXAT";
+            CHECK(Check(real, ok).Passed() && Explain(Check(real, ok), ok).find("SRD") == std::string::npos);
+        }
         {   // as the UK's VFPC: where the route leaves the nearest permitted one, those from the same point first
             const std::vector<std::vector<std::string>> runs = {
                 { "NAMDI", "M860", "NINVA" }, { "DELMI", "G202", "MODIK" }, { "TAGRU", "L718", "KABAN" },

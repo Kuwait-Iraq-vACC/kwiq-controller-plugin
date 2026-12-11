@@ -336,8 +336,10 @@ inline Result Check(const Rules& rules, const Flight& f) {
     return r;
 }
 
-// Explain FPC result (VFPC checkFPDetail): a summary line, then a line per failure ("RTE - Route: ..."),
-// separated by '\n' (each is its own line in the KWIQ FPC chat tab)
+// The last line of a failed result: the SRD entry has what the check leaves out (its notes, other options)
+constexpr const char* kCheckSrd = "Check the SRD as well: KWIQ menu > SRD Search, with the aircraft selected.";
+// Explain FPC result (VFPC checkFPDetail): a summary line, a line per failure ("RTE - Route: ..."), then the SRD
+// reminder, separated by '\n' (each is its own line in the KWIQ FPC chat tab)
 inline std::string Explain(const Result& r, const Flight& f) {
     std::string head = Upper(f.origin) + " -> " + Upper(f.destination) + " " + (f.rflFt > 0 ? FlStr(f.rflFt) : "FL---");
     if (r.vfr) return head + ": VFR, not checked.";
@@ -352,6 +354,7 @@ inline std::string Explain(const Result& r, const Flight& f) {
     s += notes.empty() ? "." : ").";
     for (size_t i = 0; i < r.fails.size(); i++)
         s += std::string("\n") + Code(r.fails[i]) + " - " + Title(r.fails[i]) + ": " + (i < r.reasons.size() ? r.reasons[i] : "");
+    if (!r.fails.empty()) s += "\n" + std::string(kCheckSrd);
     return s;
 }
 
