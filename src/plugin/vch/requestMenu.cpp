@@ -1134,6 +1134,24 @@ bool CVCHPlugin::hasRequest(string callsign) {
 	}
 }
 
+string CVCHPlugin::syncRequest(const string& callsign) {
+	if (!hasRequest(callsign)) return "";
+	return string(1, request[callsign].type) + to_string(request[callsign].time);
+}
+
+time_t CVCHPlugin::syncRequestTime(const string& callsign) {
+	return hasRequest(callsign) ? request[callsign].time : 0;
+}
+
+void CVCHPlugin::takeSyncedRequest(const string& callsign, char type, time_t time) {
+	requestBox& r = request[callsign];
+	r.type = type;
+	r.time = time;
+	r.byMe = false;
+	r.lastSeen = getTime();
+	r.eraseTime = 0;
+}
+
 void CVCHPlugin::setStatus(string status, CFlightPlan* flightPlan) {
 
 	/*string buf = flightPlan->GetFlightPlanData().GetRemarks();

@@ -33,6 +33,7 @@
 #include "kwiq_log.hpp"          // the plugin's own log, next to KWIQPlugin.dll
 #include "fpc/fpc_logic.hpp"
 #include "squawk/squawk_logic.hpp"
+#include "sync/sync_logic.hpp"     // .kwiq sync (#115)
 #include "ownership/ownership_logic.hpp"   // who provides which service at each airfield (UKCP's top-down)
 #include "slots/VatsimAPI.h"
 #include "keylink/keylink.hpp"
@@ -457,6 +458,7 @@ public:
         if (now - lastSymbologyRead_ >= 30) { lastSymbologyRead_ = now; ReadSymbology(); ReadTopSky(); }
         TickConnection(now);
         SquawkTick(now);
+        SyncTick(now);
         TickKeySetup(now);
         TickEuroScopeVersion(now);
         {
@@ -740,6 +742,8 @@ public:
             Msg(std::string("Slot auto refresh: ") + (autoRefresh_ ? "on" : "off"), false);
             return true;
         }
+        if (c == ".KWIQ SYNC") { SyncStart(); return true; }
+        if (c == ".KWIQ SYNC STOP") { SyncStop("Stopped"); return true; }
         if (c == ".KWIQ STATUS") {
             std::lock_guard<std::mutex> g(mu_);
             std::string s = "v" KWIQ_PLUGIN_BUILD " | " + std::string(enabled_ ? "enabled" : "DISABLED (too old)") +
@@ -1644,6 +1648,147 @@ private:
         return &st;
     }
 
+    // ---- .kwiq sync (#115), main thread: see sync/sync_logic.hpp ----------------------------------------
+    // Connected to the network (a proxy too: the controller asked for it) as a controller
+    bool SyncAllowed() {
+        int ct = GetConnectionType();
+        bool net = ct == EuroScopePlugIn::CONNECTION_TYPE_DIRECT || ct == EuroScopePlugIn::CONNECTION_TYPE_VIA_PROXY ||
+                   ct == EuroScopePlugIn::CONNECTION_TYPE_SWEATBOX;
+        EuroScopePlugIn::CController me = ControllerMyself();
+        return net && me.IsValid() && me.IsController();
+    }
+    bool ProvidesAt(const std::string& icao, kwiq::ownership::ServiceType type) {
+        return !icao.empty() && ownership_.Providers().ServiceProvidedAtAirfieldByUser(kwiq::Upper(icao), type);
+    }
+    kwiq::sync::Facts SyncFacts(EuroScopePlugIn::CFlightPlan& fp) {
+        using kwiq::ownership::ServiceType;
+        kwiq::sync::Facts f;
+        auto s = [](const char* p) { return std::string(p ? p : ""); };
+        auto d = fp.GetFlightPlanData();
+        auto ad = fp.GetControllerAssignedData();
+        f.callsign = s(fp.GetCallsign());
+        std::string origin = kwiq::Upper(s(d.GetOrigin())), dest = kwiq::Upper(s(d.GetDestination()));
+        f.groundState = s(fp.GetGroundState());
+        f.scratch = s(ad.GetScratchPadString());
+        f.request = syncRequest(f.callsign);
+        f.clearance = fp.GetClearenceFlag();
+        const char* tracker = fp.GetTrackingControllerCallsign();
+        f.tracked = tracker && *tracker;
+        f.trackedByMe = fp.GetTrackingControllerIsMe();
+        f.departureMine = ProvidesAt(origin, ServiceType::Delivery) || ProvidesAt(origin, ServiceType::Ground) ||
+                          ProvidesAt(origin, ServiceType::Tower);
+        f.arrivalMine = ProvidesAt(dest, ServiceType::Tower);
+        f.clearedAlt = ad.GetClearedAltitude();
+        f.speed = ad.GetAssignedSpeed();
+        f.mach = ad.GetAssignedMach();
+        f.rate = ad.GetAssignedRate();
+        f.heading = ad.GetAssignedHeading();
+        f.directTo = s(ad.GetDirectToPointName());
+        for (int i = 0; i < kwiq::sync::kAnnotations; i++) f.annotations[i] = s(ad.GetFlightStripAnnotation(i));
+        return f;
+    }
+    void SyncStart() {
+        using namespace kwiq::sync;
+        std::time_t now = std::time(nullptr);
+        if (!SyncAllowed()) { Msg("Sync works only when connected as a controller.", true); return; }
+        if (sync_.Busy()) { Msg("A sync is still running (.kwiq sync stop ends it).", false); return; }
+        if (now - syncLast_ < kCooldownSeconds) {
+            Msg("Synced " + std::to_string(now - syncLast_) + " s ago: wait " + std::to_string(kCooldownSeconds - (now - syncLast_)) +
+                " s before syncing again.", false);
+            return;
+        }
+        syncLast_ = now;
+        sync_.ResetCounts();
+        size_t aircraft = 0, values = 0, annotations = 0, failed = 0;
+        for (auto fp = FlightPlanSelectFirst(); fp.IsValid(); fp = FlightPlanSelectNext(fp)) {
+            Facts f = SyncFacts(fp);
+            Plan p = Decide(f);
+            if (p.Empty()) continue;
+            aircraft++;
+            auto ad = fp.GetControllerAssignedData();
+            auto set = [&](bool ok) { values++; if (!ok) failed++; };
+            // set again to the value it has: EuroScope's own setters, so nothing new is ever made up
+            if (p.assigned) {
+                if (f.clearedAlt > 0) set(ad.SetClearedAltitude(f.clearedAlt));
+                if (f.speed > 0) set(ad.SetAssignedSpeed(f.speed));
+                if (f.mach > 0) set(ad.SetAssignedMach(f.mach));
+                if (f.rate != 0) set(ad.SetAssignedRate(f.rate));
+                if (f.heading > 0) set(ad.SetAssignedHeading(f.heading));
+                if (!kwiq::Trim(f.directTo).empty()) set(ad.SetDirectToPointName(f.directTo.c_str()));
+            }
+            for (int i : p.annotations) { annotations++; if (!ad.SetFlightStripAnnotation(i, f.annotations[i].c_str())) failed++; }
+            sync_.Add(f.callsign, p.words, f.scratch);
+        }
+        kwiq::log::Write("SYNC", { { "start", "1" }, { "aircraft", std::to_string(aircraft) }, { "values", std::to_string(values) },
+                                   { "annotations", std::to_string(annotations) }, { "failed", std::to_string(failed) } });
+        if (!aircraft) { Msg("Sync: nothing to send (only aircraft nobody else tracks, at your airfields or tracked by you).", false); return; }
+        Msg("Sync started for " + std::to_string(aircraft) + " aircraft: " + std::to_string(values) + " assigned values and " +
+            std::to_string(annotations) + " strip annotations sent again" + (failed ? " (" + std::to_string(failed) + " refused by EuroScope)" : "") +
+            (sync_.Busy() ? "; clearance flags, ground status and requests follow." : "."), false);
+    }
+    // Every second: the next scratchpad writes. A word that no longer holds is skipped, and a scratchpad is only
+    // written for an aircraft nobody else has taken meanwhile.
+    void SyncTick(std::time_t now) {
+        if (!sync_.Busy()) return;
+        if (!SyncAllowed()) { SyncStop("Stopped (not connected as a controller)"); return; }
+        auto gone = [this](const std::string& cs) {
+            EuroScopePlugIn::CFlightPlan fp = FlightPlanSelect(cs.c_str());
+            if (!fp.IsValid()) return true;
+            const char* t = fp.GetTrackingControllerCallsign();
+            return t && *t && !fp.GetTrackingControllerIsMe();
+        };
+        for (const auto& w : sync_.Step(now, gone)) {
+            EuroScopePlugIn::CFlightPlan fp = FlightPlanSelect(w.callsign.c_str());
+            if (!fp.IsValid()) continue;
+            if (!SyncWordHolds(fp, w.text)) { sync_.Skip(w.callsign); continue; }
+            fp.GetControllerAssignedData().SetScratchPadString(w.text.c_str());
+        }
+        if (!sync_.Busy()) SyncDone("Sync done");
+    }
+    // Still true when its turn comes? (Something else, like the scratchpad to put back, always is.)
+    bool SyncWordHolds(EuroScopePlugIn::CFlightPlan& fp, const std::string& word) {
+        using namespace kwiq::sync;
+        if (word == kClearance) return fp.GetClearenceFlag();
+        if (GroundStage(word) > 0) return word == std::string(fp.GetGroundState() ? fp.GetGroundState() : "");
+        if (word.rfind(kRequestPrefix, 0) == 0) return word == kRequestPrefix + syncRequest(fp.GetCallsign());
+        return true;
+    }
+    void SyncStop(const std::string& why) {
+        if (!sync_.Busy()) { if (why == "Stopped") Msg("No sync is running.", false); return; }
+        for (const auto& w : sync_.Stop()) {
+            EuroScopePlugIn::CFlightPlan fp = FlightPlanSelect(w.callsign.c_str());
+            if (fp.IsValid()) fp.GetControllerAssignedData().SetScratchPadString(w.text.c_str());
+        }
+        SyncDone(why);
+    }
+    void SyncDone(const std::string& why) {
+        kwiq::log::Write("SYNC", { { "done", why }, { "words", std::to_string(sync_.Written()) }, { "unconfirmed", std::to_string(sync_.Timeouts()) },
+                                   { "skipped", std::to_string(sync_.Skipped()) }, { "typed", std::to_string(sync_.Aborted()) } });
+        std::string m = why + ": " + std::to_string(sync_.Written()) + " clearance flags, ground status and requests sent";
+        if (sync_.Timeouts()) m += ", " + std::to_string(sync_.Timeouts()) + " not confirmed by EuroScope";
+        if (sync_.Skipped()) m += ", " + std::to_string(sync_.Skipped()) + " left out because they changed meanwhile";
+        if (sync_.Aborted()) m += ", " + std::to_string(sync_.Aborted()) + " aircraft left alone because their scratchpad was typed into";
+        Msg(m + ".", false);
+    }
+    // EuroScope reported a change: our own write coming back, or a request another scope sent
+    void SyncSeen(EuroScopePlugIn::CFlightPlan& fp, int type) {
+        const char* cs = fp.GetCallsign();
+        if (!cs) return;
+        if (type == EuroScopePlugIn::CTR_DATA_TYPE_CLEARENCE_FLAG) { sync_.SeenState(cs, false); return; }
+        if (type == EuroScopePlugIn::CTR_DATA_TYPE_GROUND_STATE) { sync_.SeenState(cs, true); return; }
+        if (type != EuroScopePlugIn::CTR_DATA_TYPE_SCRATCH_PAD_STRING) return;
+        const char* sp = fp.GetControllerAssignedData().GetScratchPadString();
+        std::string scratch = sp ? sp : "";
+        if (sync_.Writing(cs)) { sync_.Seen(cs, scratch); return; }        // ours
+        kwiq::sync::Request r = kwiq::sync::ParseRequest(scratch);
+        if (!r.type) return;
+        std::string gs = fp.GetGroundState() ? fp.GetGroundState() : "";
+        bool take = kwiq::sync::TakeRequest(r, std::time(nullptr), gs, syncRequestTime(cs));
+        if (take) takeSyncedRequest(cs, r.type, r.time);
+        kwiq::log::Write("SYNC", { { "cs", cs }, { "request", std::string(1, r.type) }, { "time", std::to_string((long long)r.time) },
+                                   { "taken", take ? "1" : "0" } });
+    }
+
     void SquawkTick(std::time_t now) {
         bool in = SquawkLoggedIn(GetConnectionType());
         if (in && !sqLoggedIn_) sqLoginAt_ = now;
@@ -1869,7 +2014,9 @@ public:
     } catch (...) {}
     // A code someone set: the one to give back if the pilot reconnects. One the plugin didn't set is by hand.
     virtual void OnFlightPlanControllerAssignedDataUpdate(EuroScopePlugIn::CFlightPlan fp, int type) override try {
-        if (duplicate_ || reduced_ || type != EuroScopePlugIn::CTR_DATA_TYPE_SQUAWK || !fp.IsValid()) return;
+        if (duplicate_ || reduced_ || !fp.IsValid()) return;
+        SyncSeen(fp, type);
+        if (type != EuroScopePlugIn::CTR_DATA_TYPE_SQUAWK) return;
         auto it = sqStored_.find(fp.GetCallsign());
         if (it == sqStored_.end()) return;
         auto codes = SquawkCodes();
@@ -2365,6 +2512,8 @@ private:
     std::unordered_map<std::string, kwiq::squawk::Stored> sqStored_;   // main thread only
     std::unordered_set<std::string> sqBusy_;                        // main thread only: callsigns waiting for Core
     std::unordered_map<std::string, std::time_t> sqRetryAt_;        // main thread only: not before, after Core failed
+    kwiq::sync::Writer sync_;                                       // main thread only: .kwiq sync's scratchpad writes
+    std::time_t syncLast_ = 0;                                      // main thread only: the last .kwiq sync
     kwiq::log::Changes sqLogChanges_;                               // main thread only: squawk decisions already logged
     std::unordered_set<std::string> sqAsked_;                       // main thread only: callsigns the plugin asked Core for
     kwiq::log::Changes fpcLog_;                                     // under mu_: FPC results already logged

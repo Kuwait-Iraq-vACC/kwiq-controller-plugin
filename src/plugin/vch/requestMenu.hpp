@@ -119,6 +119,12 @@ public:
 
 	virtual int countRequests(map<string, requestBox>* request, char requestType);
 
+	// .kwiq sync (KWIQ): the request held for a callsign ("" if none: else its type, then its time), its time
+	// (0 if none), and taking one another scope sent (not by this controller, so not sent on)
+	string syncRequest(const string& callsign);
+	time_t syncRequestTime(const string& callsign);
+	void takeSyncedRequest(const string& callsign, char type, time_t time);
+
 	//virtual int getAltitudeAboveAirport(CFlightPlan flightPlan);
 
 	string getAirport();

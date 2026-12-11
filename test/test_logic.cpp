@@ -3,6 +3,7 @@
 #include "version.h"
 #include "fpc/fpc_logic.hpp"
 #include "squawk/squawk_logic.hpp"
+#include "sync/sync_logic.hpp"
 #include "ownership/ownership_logic.hpp"
 #include "kwiq_log.hpp"
 #include <filesystem>
@@ -1274,6 +1275,91 @@ int main() {
         CHECK(std::string(TopSkyStateColourKey(5)) == "assumed" && std::string(TopSkyStateColourKey(4)) == "assumed");
         CHECK(std::string(TopSkyStateColourKey(1)) == "concerned" && std::string(TopSkyStateColourKey(3)) == "concerned");
         CHECK(std::string(TopSkyStateColourKey(7)) == "redundant" && std::string(TopSkyStateColourKey(0)) == "unconcerned");
+    }
+
+    // .kwiq sync (#115): only what the controller is responsible for, never an empty value, every scratchpad back
+    {
+        using namespace kwiq::sync;
+        Facts f; f.callsign = "KAC123"; f.departureMine = true; f.clearance = true; f.groundState = "TAXI"; f.request = "D1765000000";
+        Plan p = Decide(f);
+        CHECK((p.words == std::vector<std::string>{ "CLEA", "TAXI", ".KWIQ_REQ_D1765000000" }) && !p.assigned && p.annotations.empty());
+        Facts g = f; g.tracked = true;                              // tracked by someone else: nothing at all
+        g.trackedByMe = false; g.clearedAlt = 6000;
+        CHECK(Decide(g).Empty());
+        g = f; g.departureMine = false;                             // not my airfield: no departure items
+        CHECK(Decide(g).words.empty());
+        g = f; g.clearance = false; g.groundState = "LINEUP"; g.request = "X12";   // flag not set, not EuroScope's, bad request
+        CHECK(Decide(g).words.empty());
+        g = f; g.request = "T"; CHECK(Decide(g).words.size() == 2); // a request with no time
+        g = f; g.departureMine = false; g.tracked = g.trackedByMe = true; g.clearedAlt = 6000;
+        g.annotations[4] = "A1"; g.annotations[2] = "S1765"; g.annotations[0] = " ";
+        p = Decide(g);
+        CHECK(p.words.empty() && p.assigned && (p.annotations == std::vector<int>{ 4 }));   // VCH's request annotation and blanks left out
+        g.clearedAlt = 0; CHECK(!Decide(g).assigned);               // nothing assigned: not set again
+        g.rate = -1500; CHECK(Decide(g).assigned);
+        g = f; g.annotations[3] = "CTL"; g.annotations[4] = "A1"; g.annotations[7] = "X";
+        CHECK((Decide(g).annotations == std::vector<int>{ 4 }));    // untracked: hold-short at my departure airfield only
+        g.departureMine = false; g.arrivalMine = true;
+        CHECK((Decide(g).annotations == std::vector<int>{ 3 }));    // cleared to land at my arrival airfield
+        CHECK(IsSyncWord("clea") && IsSyncWord(" TAXI ") && IsSyncWord(".kwiq_req_T1") && IsSyncWord(".vsid_req_x") &&
+              !IsSyncWord("RWY 15R") && !IsSyncWord("") && !IsSyncWord("NSTS"));
+
+        // a request from another scope
+        Request r = ParseRequest(".kwiq_req_t1765000000");
+        CHECK(r.type == 'T' && r.time == 1765000000);
+        CHECK(!ParseRequest(".KWIQ_REQ_X1765000000").type && !ParseRequest(".KWIQ_REQ_T").type &&
+              !ParseRequest(".KWIQ_REQ_T17650000a0").type && !ParseRequest("TAXI").type && !ParseRequest(".KWIQ_REQ_T1234567890123").type);
+        std::time_t now = 1765000100;
+        CHECK(TakeRequest(r, now, "", 0) && TakeRequest(r, now, "PUSH", 1764999000));
+        CHECK(!TakeRequest(r, now, "TAXI", 0) && !TakeRequest(r, now, "DEPA", 0));       // already past it
+        CHECK(!TakeRequest(r, now, "", 1765000050));                                      // a newer one here
+        CHECK(!TakeRequest(r, r.time - 61, "", 0) && !TakeRequest(r, r.time + kRequestMaxAge + 1, "", 0));
+        CHECK(TakeRequest(ParseRequest(".KWIQ_REQ_C1765000000"), now, "", 0) &&      // clearance: before any ground status
+              !TakeRequest(ParseRequest(".KWIQ_REQ_C1765000000"), now, "STUP", 0));
+        CHECK(TakeRequest(ParseRequest(".KWIQ_REQ_S1765000000"), now, "", 0) && !TakeRequest(ParseRequest(".KWIQ_REQ_S1765000000"), now, "STUP", 0));
+
+        // the scratchpad writes
+        Writer w;
+        auto none = [](const std::string&) { return false; };
+        CHECK(w.Add("KAC1", { "CLEA", "TAXI" }, "RWY 15R") && !w.Add("KAC1", { "CLEA" }, "") && !w.Add("KAC2", {}, ""));
+        auto s = w.Step(100, none);
+        CHECK(s.size() == 1 && s[0].callsign == "KAC1" && s[0].text == "CLEA");
+        CHECK(w.Step(101, none).empty());                           // waiting for EuroScope
+        w.SeenState("KAC1", false);                                 // the clearance flag came back
+        s = w.Step(101, none);
+        CHECK(s.size() == 1 && s[0].text == "TAXI");
+        w.Seen("KAC1", "");                                         // EuroScope cleared it: no reason to stop
+        w.Seen("KAC1", "taxi");
+        s = w.Step(102, none);
+        CHECK(s.size() == 1 && s[0].text == "RWY 15R" && !w.Busy() && w.Written() == 2 && w.Timeouts() == 0);
+        // no echo: moves on after kEchoSeconds
+        w.ResetCounts();
+        w.Add("KAC2", { "CLEA" }, ".VSID_REQ_x");                   // another plugin's message is never put back
+        CHECK(w.Step(200, none).size() == 1 && w.Step(200 + kEchoSeconds - 1, none).empty());
+        s = w.Step(200 + kEchoSeconds, none);
+        CHECK(s.size() == 1 && s[0].text.empty() && w.Timeouts() == 1 && !w.Busy());
+        // the controller types meanwhile: their text stays, nothing more is written
+        w.Add("KAC3", { "CLEA", "TAXI" }, "OLD");
+        w.Step(300, none);
+        w.Seen("KAC3", "CLEA");
+        w.Seen("KAC3", "RWY 33L");
+        CHECK(!w.Busy() && w.Aborted() == 1 && w.Step(301, none).empty());
+        w.Add("KAC4", { "CLEA" }, "OLD"); w.Step(400, none);
+        w.Seen("KAC4", "old");                                      // the text that comes back anyway: fine
+        CHECK(w.Busy());
+        // a word that no longer holds is not written; the next one goes
+        w.Stop(); w.ResetCounts();
+        w.Add("KAC5", { "TAXI", "CLEA" }, "X");
+        CHECK(w.Step(600, none)[0].text == "TAXI");
+        w.Skip("KAC5");
+        s = w.Step(600, none);
+        CHECK(s.size() == 1 && s[0].text == "CLEA" && w.Written() == 1 && w.Skipped() == 1);
+        // gone, at most kParallel at a time, and stop puts every scratchpad back
+        w.Stop();
+        for (int i = 0; i < 12; i++) w.Add("A" + std::to_string(i), { "CLEA" }, "S" + std::to_string(i));
+        CHECK(w.Step(500, [](const std::string& cs) { return cs == "A0"; }).size() == kParallel);
+        auto back = w.Stop();
+        CHECK(back.size() == 11 && back[0].callsign == "A1" && back[0].text == "S1" && !w.Busy());
     }
 
     std::printf(fails ? "%d FAILED\n" : "all passed\n", fails);
