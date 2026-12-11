@@ -269,7 +269,7 @@ int main() {
         Flight g = f; g.rflFt = 36000;
         r = Check(rules, g);
         CHECK(!r.Passed() && r.fails.size() == 1 && r.fails[0] == Fail::Direction && std::string(Code(r.fails[0])) == "E/O");
-        CHECK(Explain(r, g).find("FL360 is even, the SID needs odd") != std::string::npos);
+        CHECK(Explain(r, g).find("\nE/O - Level direction: FL360 is even, this route needs an odd level.") != std::string::npos);
         g = f; g.sid = "";                                          // no SID set yet (no runway): checked by the route
         r = Check(rules, g);
         CHECK(r.Passed() && r.byRoute && r.sidPoint == "SESRU" && Explain(r, g).find("no SID set") != std::string::npos);
@@ -279,7 +279,7 @@ int main() {
         g = f; g.sid = ""; g.route = "XYZ UL999 ABC";               // no SID and no rule fits the route: RTE
         r = Check(rules, g);
         CHECK(r.fails.size() == 1 && r.fails[0] == Fail::Route && std::string(Code(r.fails[0])) == "RTE");
-        CHECK(Explain(r, g).find("route not valid out of OKKK, it must follow one of: M677 / G669") != std::string::npos);
+        CHECK(Explain(r, g).find("\nRTE - Route: Filed XYZ UL999 ABC, which joins none of the permitted routes. Permitted: M677 / G669.") != std::string::npos);
         g = f; g.sid = "ABCDE1A"; g.route = "ABCDE1A ABCDE UL999 XYZ";   // a SID with no rules, a route no rule fits
         r = Check(rules, g);
         CHECK(r.fails.size() == 1 && r.fails[0] == Fail::Route && Explain(r, g).find("SID ABCDE has no rules of its own") != std::string::npos);
@@ -289,7 +289,8 @@ int main() {
         CHECK(Check(rules, g).Passed());
         g = f; g.route = "SESRU UL999 XYZ";                         // no rule fits
         r = Check(rules, g);
-        CHECK(r.fails.size() == 1 && r.fails[0] == Fail::Sid && Explain(r, g).find("fits") != std::string::npos);
+        CHECK(r.fails.size() == 1 && r.fails[0] == Fail::Sid &&
+              Explain(r, g).find("SID - SID: SID SESRU: Filed SESRU UL999 XYZ, which joins none") != std::string::npos);
         g = f; g.sid = "BOXIK1B"; g.destination = "OBBI"; g.route = "BOXIK1B BOXIK B416 OBBI"; g.rflFt = 29000;
         r = Check(rules, g);
         CHECK(r.fails.size() == 1 && r.fails[0] == Fail::Max);
@@ -351,8 +352,25 @@ int main() {
         o.route = "NOLDO UM999 PAXAT";                              // no rule fits: the route is wrong (ORBI has no SIDs)
         r = Check(real, o);
         CHECK(r.fails.size() == 1 && r.fails[0] == Fail::Route);
-        CHECK(Explain(r, o) == "ORBI -> LTBA FL330: failed (route not valid out of ORBI, it must follow one of: "
-                               "NAMDI M860 NINVA / TAGRU L718 KABAN / NOLDO B411 PAXAT).");
+        CHECK(Explain(r, o) == "ORBI -> LTBA FL330: failed.\n"
+                               "RTE - Route: Expected B411 after NOLDO, found UM999. Permitted: NOLDO B411 PAXAT / "
+                               "NAMDI M860 NINVA / TAGRU L718 KABAN.\n"
+                               "Check the SRD as well: KWIQ menu > SRD Search, with the aircraft selected.");
+        {   // only a failed result points to the SRD
+            Flight ok = o; ok.route = "NOLDO B411 PAXAT";
+            CHECK(Check(real, ok).Passed() && Explain(Check(real, ok), ok).find("SRD") == std::string::npos);
+        }
+        {   // as the UK's VFPC: where the route leaves the nearest permitted one, those from the same point first
+            const std::vector<std::vector<std::string>> runs = {
+                { "NAMDI", "M860", "NINVA" }, { "DELMI", "G202", "MODIK" }, { "TAGRU", "L718", "KABAN" },
+                { "DELMI", "G202", "RAPLU", "R652", "GIBUX", "L200", "PASIP" }, { "DELMI", "RUKAM", "B411", "MURIB" } };
+            CHECK(RouteWhy(runs, NormaliseRoute("BGD DCT DELMI G202 RAPLU R652 GIBUX L200 DAXEN A412 LUDAN"), "") ==   // RJA815
+                  "Expected PASIP after L200, found DAXEN. Permitted: DELMI G202 RAPLU R652 GIBUX L200 PASIP / "
+                  "DELMI G202 MODIK / DELMI RUKAM B411 MURIB, +2 more.");
+            CHECK(RouteWhy(runs, { "DELMI", "G202", "RAPLU" }, "RAPLU").find("found nothing more before the FIR exit RAPLU") != std::string::npos);
+            CHECK(RouteWhy(runs, { "DELMI", "G202" }, "").find("Expected MODIK after G202, found the end of the route.") == 0);
+            CHECK(RouteWhy(runs, {}, "").find("No route filed.") == 0 && RouteWhy({}, { "A" }, "") == "Filed A, which joins none of the permitted routes.");
+        }
         o.sid = "TAGRU1A"; o.route = "TAGRU1A TAGRU L718 KABAN"; o.rflFt = 43000;   // FL430 is an even level
         CHECK(Check(real, o).Passed());
         o.rflFt = 45000;                                            // FL450 is odd
@@ -400,7 +418,7 @@ int main() {
         CHECK(huge["ORBI"].sids["BGD"][0].minFl == INT_MAX && huge["ORBI"].sids["BGD"][0].forbidden[0] == INT_MAX);
         Flight l = o; l.sid = "NOLDO1A"; l.route = "NOLDO1A NOLDO B411 PAXAT";
         CHECK(Check(loose, l).fails.size() == 1 && Check(loose, l).fails[0] == Fail::Route &&
-              Explain(Check(loose, l), l).find("it fits none of the airport's rules") != std::string::npos);
+              Explain(Check(loose, l), l).find("no permitted route out of ORBI to LTBA in the rules.") != std::string::npos);
         l.route = "XYZ NOLDO B411 PAXAT";                           // a group whose point is on the route does count
         CHECK(Check(loose, l).Passed());
         // OKAC NIDAP: "DCT" is an airway option of its own

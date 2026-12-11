@@ -5,20 +5,16 @@
 #include <windows.h>
 #include <shellapi.h>       // ShellExecute
 #include <commctrl.h>       // the SRD search and event routes lists (link comctl32)
-#include <atomic>
-#include <chrono>
 #include <cstring>
+#include <functional>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
-#include "kwiq_res.h"       // kwiq.rc: the SRD Search and Event Routes dialogs
+#include "kwiq_res.h"       // kwiq.rc: the SRD Search, Event Routes and Notifications dialogs
 #include "kwiq_logic.hpp"
 #include "kwiq_ui.hpp"
 
 namespace kwiq_ui {
-
-static const int M = 10, GAP = 6, ROWH = 24;                    // the Notifications window's margin, gap and row height
 
 static HMODULE gMod = nullptr;
 // SRD Search: the routes for an origin, a destination and a level (the plugin's data from Core)
@@ -37,41 +33,6 @@ void CopyToClipboard(HWND owner, const std::string& text) {
         } else GlobalFree(h);
     }
     CloseClipboard();
-}
-
-// The work area of the screen EuroScope is on (its largest visible window), so windows open in the
-// middle of that screen rather than the main one
-static BOOL CALLBACK LargestOwnWindow(HWND h, LPARAM l) {
-    DWORD pid = 0;
-    GetWindowThreadProcessId(h, &pid);
-    RECT r;
-    if (pid != GetCurrentProcessId() || !IsWindowVisible(h) || !GetWindowRect(h, &r)) return TRUE;
-    auto* best = (std::pair<HWND, long long>*)l;
-    long long area = (long long)(r.right - r.left) * (r.bottom - r.top);
-    if (area > best->second) *best = { h, area };
-    return TRUE;
-}
-static RECT EuroScopeScreen() {
-    std::pair<HWND, long long> best = { nullptr, 0 };
-    EnumWindows(LargestOwnWindow, (LPARAM)&best);
-    MONITORINFO mi; mi.cbSize = sizeof(mi);
-    HMONITOR mon = best.first ? MonitorFromWindow(best.first, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
-    if (GetMonitorInfoA(mon, &mi)) return mi.rcWork;
-    RECT wa; SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0);
-    return wa;
-}
-static void Centre(int ww, int wh, int& x, int& y) {
-    RECT wa = EuroScopeScreen();
-    x = wa.left + ((wa.right - wa.left) - ww) / 2;
-    y = wa.top + ((wa.bottom - wa.top) - wh) / 2;
-}
-
-static HWND Child(const char* cls, const char* text, DWORD style, int x, int y, int w, int h,
-                  HWND parent, int id = 0) {
-    HWND c = CreateWindowExA(0, cls, text, WS_CHILD | WS_VISIBLE | style, x, y, w, h, parent,
-                             (HMENU)(INT_PTR)id, gMod, nullptr);
-    SendMessageA(c, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
-    return c;
 }
 
 // SRD Search: the UK Controller Plugin's dialog (IDD_SRD_SEARCH in kwiq.rc, SrdSearchDialog.cpp), opened
@@ -273,70 +234,53 @@ void ShowEvent(const std::string& title, const std::vector<kwiq::EventRoute>& ro
 // ---- Message boxes ---------------------------------------------------------------------------------
 // Every popup is a plain Windows message box, shown the way the UK Controller Plugin shows its own
 // (kwiq_win::Box: MessageBoxW, owned by EuroScope's active window, on EuroScope's thread) (#55).
-// The one exception is the API key setup: it waits while the controller signs in to myKWIQ, up to the
-// 15 minutes the listener waits, so it runs on a thread of its own and EuroScope keeps going. It is
-// not owned by EuroScope, so MB_SETFOREGROUND | MB_TOPMOST keep it in front. OK opens the page again
-// and the box comes back until the key arrives; the plugin then closes it, so it can't be dismissed (#18).
-class KeySetupBox {
-public:
-    ~KeySetupBox() { Close(); }
-    bool Open() const { return running_; }
-    void Show() {
-        if (running_) return;
-        if (thread_.joinable()) thread_.join();
-        closing_ = false;
-        reopen_ = false;
-        running_ = true;
-        thread_ = std::thread(&KeySetupBox::Run, this);
-    }
-    // True once after each OK: the plugin opens myKWIQ's page again (main thread)
-    bool TakeReopen() { return reopen_.exchange(false); }
-    // Closes the box (OK, as if clicked) and waits for its thread, which takes a few milliseconds
-    void Close() {
-        closing_ = true;
-        while (running_) {                       // the box may not be up yet: ask until the thread ends
-            DWORD id = threadId_;
-            if (id) EnumThreadWindows(id, CloseBox, 0);
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        }
-        if (thread_.joinable()) thread_.join();
-    }
+// The API key setup box is one too, as UKCP's: OK opens myKWIQ's page at once, in the same click, so
+// Windows lets the browser come to the front. It waits while the controller signs in, so a timer
+// (dispatched by the box's own message loop) checks every 250 ms whether the key has arrived, and
+// then closes it (#18).
+static const wchar_t kKeyTitle[] = L"KWIQ API Key Setup";
+static std::function<bool()> gKeyDone;
+static bool gKeyClosed = true;                        // true whenever no box is up
+static BOOL CALLBACK CloseKeyBox(HWND h, LPARAM) {
+    wchar_t title[64] = L"";
+    GetWindowTextW(h, title, 64);
+    if (!wcscmp(title, kKeyTitle)) PostMessageW(h, WM_COMMAND, IDOK, 0);
+    return TRUE;
+}
+void CloseKeyPrompt() {
+    if (gKeyClosed) return;
+    gKeyClosed = true;
+    EnumThreadWindows(GetCurrentThreadId(), CloseKeyBox, 0);
+}
+static void CALLBACK KeyTimer(HWND, UINT, UINT_PTR, DWORD) {
+    if (gKeyDone && gKeyDone()) CloseKeyPrompt();
+}
+int KeyPrompt(bool first, std::function<bool()> done) {
+    gKeyDone = std::move(done);
+    gKeyClosed = false;
+    UINT_PTR timer = SetTimer(nullptr, 0, 250, KeyTimer);
+    int r = MessageBoxW(GetActiveWindow(), first ?
+                        L"Select OK to open your web browser, then sign in to myKWIQ and click Connect EuroScope to "
+                        L"connect your API key.\r\n\r\nWithout it, many features of the KWIQ plugin will not work.\r\n\r\n"
+                        L"Need help? discord.kuwait-iraqvacc.net" :
+                        L"Sign in to myKWIQ in your browser and click Connect EuroScope. The link is also on your "
+                        L"clipboard.\r\n\r\nThis message closes once your API key is connected. Select OK to open the "
+                        L"page again.\r\n\r\nNeed help? discord.kuwait-iraqvacc.net",
+                        kKeyTitle, MB_OKCANCEL | MB_ICONINFORMATION);
+    KillTimer(nullptr, timer);
+    gKeyDone = nullptr;
+    bool closed = gKeyClosed;
+    gKeyClosed = true;                                   // no box up now: CloseKeyPrompt does nothing
+    return closed ? 0 : r;
+}
 
-private:
-    static BOOL CALLBACK CloseBox(HWND h, LPARAM) { PostMessageW(h, WM_COMMAND, IDOK, 0); return TRUE; }
-    void Run() {
-        threadId_ = GetCurrentThreadId();
-        try {
-            while (!closing_) {
-                MessageBoxW(nullptr,
-                            L"Sign in to myKWIQ in your browser and click Connect EuroScope. The link is also on your "
-                            L"clipboard.\r\n\r\nThis message closes once your API key is connected. Select OK to open the "
-                            L"page again.\r\n\r\nNeed help? discord.kuwait-iraqvacc.net",
-                            L"KWIQ API Key Setup", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
-                if (!closing_) reopen_ = true;
-            }
-        } catch (...) {}
-        running_ = false;
-    }
-    std::thread thread_;
-    std::atomic<bool> running_{ false }, closing_{ false }, reopen_{ false };
-    std::atomic<DWORD> threadId_{ 0 };
-};
-static KeySetupBox gKeyBox;
-
-void ShowKeyPrompt() { gKeyBox.Show(); }
-bool KeyPromptOpen() { return gKeyBox.Open(); }
-bool KeyPromptReopen() { return gKeyBox.TakeReopen(); }
-void CloseKeyPrompt() { gKeyBox.Close(); }
-
-// ---- Procedure notifications window (KWIQ menu > Notifications) --------------------------------
-// The list on the left (unread first marked *), the selected one's text on the right, and Mark read /
-// Mark unread and Open link below. Read state is kept in Core per API key.
-static const char* const kNoticesClass = "KWIQNoticesWnd";
-static bool gNoticesReg = false;
-enum { NT_W = 720, NT_H = 420, NT_LIST = 250, ID_NT_LIST = 3500, ID_NT_READ = 3501, ID_NT_LINK = 3502, ID_NT_CLOSE = 3503 };
+// ---- Procedure notifications (KWIQ menu > Notifications) ---------------------------------------
+// A standard dialog (IDD_NOTIFICATIONS in kwiq.rc), opened as SRD Search and Event Routes are: modal,
+// owned by EuroScope's active window. The list on the left (unread marked *), the selected one's text on
+// the right, and Mark read / Mark unread and Open link below. Read state is kept in Core per API key.
+// Esc or Close closes it.
 struct NoticesWin {
-    HWND hwnd = nullptr, list = nullptr, title = nullptr, text = nullptr, bRead = nullptr, bLink = nullptr;
+    HWND hwnd = nullptr;                         // while the dialog is open
     std::vector<kwiq::ProcedureNotice> items;
     std::string selId;
 };
@@ -345,102 +289,69 @@ void (*gOnMarkRead)(const std::string& id, bool read) = nullptr;
 
 static void NoticesShowSelected() {
     NoticesWin& w = gNotices;
-    int i = (int)SendMessageA(w.list, LB_GETCURSEL, 0, 0);
+    int i = (int)SendDlgItemMessageA(w.hwnd, IDC_NT_LIST, LB_GETCURSEL, 0, 0);
     const kwiq::ProcedureNotice* n = i >= 0 && i < (int)w.items.size() ? &w.items[i] : nullptr;
     w.selId = n ? n->id : "";
-    SetWindowTextA(w.title, n ? (n->title + (n->published.empty() ? "" : "   (" + n->published + ")")).c_str() : "No notification selected.");
-    SetWindowTextA(w.text, n ? n->text.c_str() : "");
-    SetWindowTextA(w.bRead, n && n->read ? "Mark unread" : "Mark read");
-    EnableWindow(w.bRead, n != nullptr);
-    EnableWindow(w.bLink, n && kwiq::IsWebLink(n->link));         // only a web page is ever opened (#44)
+    SetDlgItemTextA(w.hwnd, IDC_NT_TITLE, n ? (n->title + (n->published.empty() ? "" : "   (" + n->published + ")")).c_str() : "No notification selected.");
+    SetDlgItemTextA(w.hwnd, IDC_NT_TEXT, n ? n->text.c_str() : "");
+    SetDlgItemTextA(w.hwnd, IDC_NT_READ, n && n->read ? "Mark unread" : "Mark read");
+    EnableWindow(GetDlgItem(w.hwnd, IDC_NT_READ), n != nullptr);
+    EnableWindow(GetDlgItem(w.hwnd, IDC_NT_LINK), n && kwiq::IsWebLink(n->link));   // only a web page is ever opened (#44)
 }
 static void NoticesFill() {
     NoticesWin& w = gNotices;
     if (!w.hwnd) return;
-    SendMessageA(w.list, LB_RESETCONTENT, 0, 0);
+    HWND list = GetDlgItem(w.hwnd, IDC_NT_LIST);
+    SendMessageA(list, LB_RESETCONTENT, 0, 0);
     int sel = w.items.empty() ? -1 : 0;
     for (size_t i = 0; i < w.items.size(); i++) {
         std::string row = std::string(w.items[i].read ? "   " : "*  ") + w.items[i].title;
-        SendMessageA(w.list, LB_ADDSTRING, 0, (LPARAM)row.c_str());
+        SendMessageA(list, LB_ADDSTRING, 0, (LPARAM)row.c_str());
         if (w.items[i].id == w.selId) sel = (int)i;
     }
-    if (w.items.empty()) SendMessageA(w.list, LB_ADDSTRING, 0, (LPARAM)"   No notifications for your position.");
-    SendMessageA(w.list, LB_SETCURSEL, w.items.empty() ? -1 : sel, 0);
+    if (w.items.empty()) SendMessageA(list, LB_ADDSTRING, 0, (LPARAM)"   No notifications for your position.");
+    SendMessageA(list, LB_SETCURSEL, w.items.empty() ? -1 : sel, 0);
     NoticesShowSelected();
 }
-static LRESULT NoticesProcInner(HWND h, UINT m, WPARAM wp, LPARAM l) {
-    NoticesWin& w = gNotices;
-    switch (m) {
-    case WM_COMMAND: {
-        int id = LOWORD(wp);
-        if (id == ID_NT_LIST && HIWORD(wp) == LBN_SELCHANGE) NoticesShowSelected();
-        else if (id == ID_NT_CLOSE) DestroyWindow(h);
-        else if (HIWORD(wp) == BN_CLICKED) {
+// Called by Windows, so nothing may escape from it (#45)
+static INT_PTR CALLBACK NoticesDialogProc(HWND d, UINT m, WPARAM wp, LPARAM) {
+    try {
+        NoticesWin& w = gNotices;
+        switch (m) {
+        case WM_INITDIALOG:
+            w.hwnd = d;
+            NoticesFill();
+            SetFocus(GetDlgItem(d, IDC_NT_LIST));
+            return FALSE;                                        // the focus is set
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            if (id == IDOK || id == IDCANCEL) { EndDialog(d, 0); return TRUE; }   // Close, Enter, Esc and the title bar's X
+            if (id == IDC_NT_LIST && HIWORD(wp) == LBN_SELCHANGE) { NoticesShowSelected(); return TRUE; }
+            if (HIWORD(wp) != BN_CLICKED) return FALSE;
             for (auto& n : w.items) {
                 if (n.id != w.selId) continue;
-                if (id == ID_NT_LINK && kwiq::IsWebLink(n.link)) ShellExecuteA(nullptr, "open", n.link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                if (id == ID_NT_READ) {
+                if (id == IDC_NT_LINK && kwiq::IsWebLink(n.link)) ShellExecuteA(nullptr, "open", n.link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                if (id == IDC_NT_READ) {
                     n.read = !n.read;                    // shown at once; Core is told in the background
                     if (gOnMarkRead) gOnMarkRead(n.id, n.read);
                     NoticesFill();
                 }
                 break;
             }
+            return TRUE;
         }
-        return 0;
-    }
-    case WM_CLOSE: DestroyWindow(h); return 0;
-    case WM_DESTROY: if (h == w.hwnd) { w.hwnd = nullptr; w.list = w.title = w.text = w.bRead = w.bLink = nullptr; } return 0;
-    }
-    return DefWindowProcA(h, m, wp, l);
-}
-// Called by Windows, so nothing may escape from it (#45)
-static LRESULT CALLBACK NoticesProc(HWND h, UINT m, WPARAM wp, LPARAM l) {
-    try {
-        return NoticesProcInner(h, m, wp, l);
-    } catch (...) {
-        return m == WM_COMMAND ? 0 : DefWindowProcA(h, m, wp, l);
-    }
+        case WM_DESTROY: w.hwnd = nullptr; return FALSE;
+        }
+    } catch (...) {}
+    return FALSE;
 }
 void ShowNotices(const std::vector<kwiq::ProcedureNotice>& items) {
-    if (!gMod)
-        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           (LPCSTR)&NoticesProc, &gMod);
-    if (!gNoticesReg) {
-        WNDCLASSEXA wc; ZeroMemory(&wc, sizeof(wc));
-        wc.cbSize = sizeof(wc);
-        wc.lpfnWndProc = NoticesProc;
-        wc.hInstance = gMod;
-        wc.hCursor = LoadCursorA(nullptr, MAKEINTRESOURCEA(32512));
-        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-        wc.lpszClassName = kNoticesClass;
-        if (!RegisterClassExA(&wc)) return;
-        gNoticesReg = true;
-    }
+    if (gNotices.hwnd) return;                           // already open (the dialog is modal)
+    PrepareDialog();
     gNotices.items = items;
-    if (gNotices.hwnd) { NoticesFill(); ShowWindow(gNotices.hwnd, SW_SHOW); SetForegroundWindow(gNotices.hwnd); return; }
-    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU, ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
-    RECT rc = { 0, 0, NT_W, NT_H };
-    AdjustWindowRectEx(&rc, style, FALSE, ex);
-    int ww = rc.right - rc.left, wh = rc.bottom - rc.top, x, y;
-    Centre(ww, wh, x, y);
-    HWND h = CreateWindowExA(ex, kNoticesClass, "KWIQ Notifications", style, x, y, ww, wh, nullptr, nullptr, gMod, nullptr);
-    if (!h) return;
-    NoticesWin& w = gNotices;
-    w.hwnd = h;
-    int bottom = NT_H - M - ROWH;
-    w.list = Child("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, M, M, NT_LIST, bottom - 2 * M, h, ID_NT_LIST);
-    int tx = M + NT_LIST + M, tw = NT_W - tx - M;
-    w.title = Child("STATIC", "", SS_LEFT | SS_ENDELLIPSIS, tx, M + 2, tw, ROWH - 4, h);
-    w.text = Child("EDIT", "", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, tx, M + ROWH, tw, bottom - 2 * M - ROWH, h);
-    w.bRead = Child("BUTTON", "Mark read", BS_PUSHBUTTON, tx, bottom, 110, ROWH, h, ID_NT_READ);
-    w.bLink = Child("BUTTON", "Open link", BS_PUSHBUTTON, tx + 110 + GAP, bottom, 110, ROWH, h, ID_NT_LINK);
-    Child("BUTTON", "Close", BS_PUSHBUTTON, NT_W - M - 90, bottom, 90, ROWH, h, ID_NT_CLOSE);
-    NoticesFill();
-    ShowWindow(h, SW_SHOW);
-    SetForegroundWindow(h);
+    DialogBoxParamW(gMod, MAKEINTRESOURCEW(IDD_NOTIFICATIONS), GetActiveWindow(), NoticesDialogProc, 0);
 }
-// New data from Core while the window is open: keep the selection, update the rest
+// New data from Core while the dialog is open: keep the selection, update the rest
 void UpdateNotices(const std::vector<kwiq::ProcedureNotice>& items) {
     if (!gNotices.hwnd) return;
     gNotices.items = items;
@@ -448,9 +359,8 @@ void UpdateNotices(const std::vector<kwiq::ProcedureNotice>& items) {
 }
 
 void Shutdown() {
-    if (gNotices.hwnd) DestroyWindow(gNotices.hwnd);
-    if (gNoticesReg && gMod) { UnregisterClassA(kNoticesClass, gMod); gNoticesReg = false; }
-    gKeyBox.Close();                                     // its thread must end before the plugin does
+    if (gNotices.hwnd) EndDialog(gNotices.hwnd, 0);
+    CloseKeyPrompt();
 }
 
 } // namespace kwiq_ui

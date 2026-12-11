@@ -23,6 +23,14 @@
 #define IDC_EVT_ROUTE_COPY      1022
 #define IDC_EVT_ROUTES_STATIC   1023
 
+// Notifications (KWIQ menu > Notifications), the same kind of dialog
+#define IDD_NOTIFICATIONS       103
+#define IDC_NT_LIST             1031
+#define IDC_NT_TITLE            1032
+#define IDC_NT_TEXT             1033
+#define IDC_NT_READ             1034
+#define IDC_NT_LINK             1035
+
 // The KWIQ button's logo (#59), one image per size it is drawn at (kwiq_logo.ps1 makes them from kwiq_logo.png)
 #define IDR_KWIQ_LOGO_28        201
 #define IDR_KWIQ_LOGO_35        202
