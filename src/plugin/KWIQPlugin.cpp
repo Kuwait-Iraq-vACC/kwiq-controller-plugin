@@ -1128,17 +1128,35 @@ private:
     // ---- API key setup through myKWIQ (main thread) -------------------------------------------
     // Whenever there is no key, or Core refuses it as missing, invalid, revoked or expired, the setup
     // opens: as EuroScope starts, whenever the controller connects to the network, or once they log off
-    // if Core refuses the key while they are logged on (they are told in the chat). It cannot be
-    // dismissed: it closes only once a key is connected. A key refused because they left the roster
+    // if Core refuses the key while they are logged on (they are told in the chat). It closes once a
+    // key is connected, or on Cancel (told in the chat how to open it again). A key refused because they left the roster
     // or are suspended is only reported, as a new one wouldn't help.
     void StartKeySetup() {
+        if (keyBoxUp_) return;                               // EuroScope's timer can run while the box is up
         if (!keyLink_.Start()) {
             Msg("The API key setup could not start (a firewall may be blocking it). Use Show Key on myKWIQ, under EuroScope "
                 "Plugin, then: .kwiq key <your key>. Need help? discord.kuwait-iraqvacc.net", true);
             return;
         }
-        OpenConnectPage();
-        kwiq_ui::ShowKeyPrompt();
+        // As UKCP: a box on EuroScope's window, and OK opens the page in the same click, so the browser
+        // comes to the front. The box comes back until the key arrives or Cancel
+        keyBoxUp_ = true;
+        std::string key;
+        auto arrived = [&] { if (key.empty()) key = keyLink_.Take(); return !key.empty(); };
+        for (bool first = true; kwiq_ui::KeyPrompt(first, arrived) == IDOK; first = false) {
+            if (!keyLink_.Running()) keyLink_.Start();       // the listener gives up after 15 minutes
+            OpenConnectPage();
+        }
+        keyBoxUp_ = false;
+        if (arrived()) {
+            SetApiKey(key);
+            kwiq_win::Box("KWIQ API Key Connected", "Your API key has been received and saved. The plugin is now connected.",
+                          MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        keyLink_.Stop();
+        Msg("API key setup cancelled. Many features won't work without it. Use the KWIQ button and API Key, or "
+            ".kwiq connect, to set it up.", true);
     }
     void OpenConnectPage() {
         if (!keyLink_.Running()) return;
@@ -1151,17 +1169,7 @@ private:
         if (!opened) Msg("Your browser could not be opened. The link is on your clipboard: paste it into your browser.", true);
     }
     void TickKeySetup(std::time_t now) {
-        std::string key = keyLink_.Take();
-        if (!key.empty()) {
-            SetApiKey(key);
-            kwiq_win::Box("KWIQ API Key Connected", "Your API key has been received and saved. The plugin is now connected.",
-                          MB_OK | MB_ICONINFORMATION);
-            return;
-        }
-        // The listener gives up after 15 minutes; the setup stays, so start a new one for the next OK
-        if (kwiq_ui::KeyPromptOpen() && !keyLink_.Running()) keyLink_.Start();
-        if (kwiq_ui::KeyPromptReopen()) OpenConnectPage();   // OK in the setup box: the page again
-        if (now - startedAt_ < 5) return;                    // let EuroScope settle first
+        if (keyBoxUp_ || now - startedAt_ < 5) return;       // the box is up, or let EuroScope settle first
 
         std::string reason;
         { std::lock_guard<std::mutex> g(mu_); reason = keyReason_; }
@@ -2279,6 +2287,7 @@ private:
     kwiq::ButtonXY buttonOffset_;
     std::string apiKey_;                                            // main thread only (the worker uses kwiq_net's copy)
     KeyLink keyLink_;
+    bool keyBoxUp_ = false;                                         // the API key setup box is up (main thread)
     KwiqRdf rdf_{ this };                                           // RDF and the TrackAudio bridge
     KwiqDiscord discord_{ this };                                   // DiscordEuroScope
     std::atomic<bool> discordCoreOn_{ true };                       // discord.enabled in Core's config
