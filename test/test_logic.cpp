@@ -411,6 +411,11 @@ int main() {
             CHECK(Check(one, s).fails.size() == 1 && Check(one, s).fails[0] == Fail::Route);
             s.destination = "LTBA"; s.rflFt = 43000;
             CHECK(Check(one, s).fails.size() == 1 && Check(one, s).fails[0] == Fail::Max);
+            // a destination's restriction says whom it is for
+            CHECK(Explain(Check(one, s), s).find("FL430 is above the maximum FL410 for flights to LTBA.") != std::string::npos);
+            Rules om = ParseRules("FPC|ORBI|BGD||ANY||210||OM|||\n");
+            Flight t = s; t.destination = "OMDB"; t.route = "BGD"; t.rflFt = 23000;
+            CHECK(Explain(Check(om, t), t).find("FL230 is above the maximum FL210 for flights to OM*.") != std::string::npos);
         }
         // a fallback condition must match the route by airway, so a rule-less group never catches everything
         Rules loose = ParseRules("FPC|ORBI|BGD||ANY|||||||\nFPC|ORBI|XYZ||ANY|||||||\n");

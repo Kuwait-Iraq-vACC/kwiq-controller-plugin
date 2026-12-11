@@ -166,8 +166,9 @@ inline bool Fits(const Condition& c, const std::string& suffix, const std::strin
     return true;
 }
 
-// The checks of the condition that decides (VFPC: the first one whose filters fit)
-inline void Apply(const Condition& c, const Flight& f, Result& r) {
+// The checks of the condition that decides (VFPC: the first one whose filters fit). `scope` names the rule's
+// destination filter, e.g. " for flights to OEDF", so a level restriction says whom it is for.
+inline void Apply(const Condition& c, const Flight& f, Result& r, const std::string& scope = "") {
     int fl = f.rflFt / 100;
     if (!c.engines.empty()) {
         std::string list;
@@ -183,10 +184,10 @@ inline void Apply(const Condition& c, const Flight& f, Result& r) {
     } else if (c.direction != "ANY") {
         Failed(r, Fail::Direction, "the rule's direction " + c.direction + " is not EVEN, ODD or ANY: tell the vACC.");
     }
-    if (c.minFl > 0 && fl < c.minFl) Failed(r, Fail::Min, FlStr(f.rflFt) + " is below the minimum FL" + std::to_string(c.minFl) + ".");
-    if (c.maxFl > 0 && fl > c.maxFl) Failed(r, Fail::Max, FlStr(f.rflFt) + " is above the maximum FL" + std::to_string(c.maxFl) + ".");
+    if (c.minFl > 0 && fl < c.minFl) Failed(r, Fail::Min, FlStr(f.rflFt) + " is below the minimum FL" + std::to_string(c.minFl) + scope + ".");
+    if (c.maxFl > 0 && fl > c.maxFl) Failed(r, Fail::Max, FlStr(f.rflFt) + " is above the maximum FL" + std::to_string(c.maxFl) + scope + ".");
     if (std::find(c.forbidden.begin(), c.forbidden.end(), fl) != c.forbidden.end())
-        Failed(r, Fail::Forbidden, FlStr(f.rflFt) + " is not allowed on this route.");
+        Failed(r, Fail::Forbidden, FlStr(f.rflFt) + " is not allowed" + (scope.empty() ? " on this route" : scope) + ".");
     if (!c.navigation.empty() && (!f.capability || c.navigation.find(f.capability) == std::string::npos))
         Failed(r, Fail::Navigation, "equipment code " + std::string(1, f.capability ? f.capability : '?') + " filed, needs one of " + c.navigation + ".");
 }
@@ -290,7 +291,9 @@ inline Result Check(const Rules& rules, const Flight& f) {
         r.sidPoint = key;
         if (!viaDest.empty()) r.notes.push_back("destination " + viaDest);
         if (!viaAirway.empty()) r.notes.push_back("via " + viaAirway);
-        Apply(c, f, r);
+        std::string scope;                                  // a prefix (OM = any OM..) reads as OM*
+        if (!viaDest.empty()) scope = " for flights to " + viaDest + (viaDest.size() < 4 ? "*" : "");
+        Apply(c, f, r, scope);
         return r;
     };
 
