@@ -6,6 +6,7 @@
 #pragma once
 
 #include "kwiq_logic.hpp"
+#include <cstdint>
 
 namespace kwiq::fpc {
 
@@ -131,10 +132,12 @@ inline const char* Title(Fail f) {
     return "Flight plan";
 }
 
-// Every element of `want` in `filed`, one after the other (VFPC: the route string contains it)
-inline bool ContainsRun(const std::vector<std::string>& filed, const std::vector<std::string>& want) {
+// Every element of `want` in `filed`, one after the other (VFPC: the route string contains it), starting no later
+// than `maxStart`: a permitted route that starts before the FIR exit may carry on past it (OKKK's RIDAP M557 TUMAK
+// L602 TASMI when the first exit found is TUMAK)
+inline bool ContainsRun(const std::vector<std::string>& filed, const std::vector<std::string>& want, size_t maxStart = SIZE_MAX) {
     if (want.empty() || want.size() > filed.size()) return false;
-    for (size_t i = 0; i + want.size() <= filed.size(); i++)
+    for (size_t i = 0; i + want.size() <= filed.size() && i <= maxStart; i++)
         if (std::equal(want.begin(), want.end(), filed.begin() + (std::ptrdiff_t)i)) return true;
     return false;
 }
@@ -148,8 +151,9 @@ inline bool EvenLevel(int rflFt) {
 }
 
 // Does the condition's filters fit the flight? Fills viaDest and viaAirway for Explain.
+// `filed` is the whole normalised route and `maxStart` where the route checked ends (its FIR exit)
 inline bool Fits(const Condition& c, const std::string& suffix, const std::string& dest, const std::vector<std::string>& filed,
-                 bool hasDct, std::string& viaDest, std::string& viaAirway) {
+                 bool hasDct, std::string& viaDest, std::string& viaAirway, size_t maxStart = SIZE_MAX) {
     viaDest.clear(); viaAirway.clear();
     if (!c.suffix.empty() && c.suffix != suffix) return false;
     if (!c.destinations.empty()) {
@@ -158,7 +162,7 @@ inline bool Fits(const Condition& c, const std::string& suffix, const std::strin
     }
     if (!c.airways.empty()) {
         for (const auto& a : c.airways) {
-            bool hit = (a.size() == 1 && a[0] == "DCT") ? hasDct : ContainsRun(filed, a);
+            bool hit = (a.size() == 1 && a[0] == "DCT") ? hasDct : ContainsRun(filed, a, maxStart);
             if (hit) { viaAirway = a[0] + (a.size() > 1 ? " ... " + a.back() : ""); break; }
         }
         if (viaAirway.empty()) return false;
@@ -277,9 +281,17 @@ inline Result Check(const Rules& rules, const Flight& f) {
     std::string dest = Upper(f.destination), viaDest, viaAirway;
     // The route only up to the first FIR exit point: what comes after it is not the vACC's to check
     std::string exitPt = Upper(Trim(f.firExit));
-    auto filed = NormaliseRoute(f.route);
+    const auto whole = NormaliseRoute(f.route);
+    auto filed = whole;
     auto cut = exitPt.empty() ? filed.end() : std::find(filed.begin(), filed.end(), exitPt);
-    if (cut != filed.end()) { filed.erase(cut + 1, filed.end()); r.checkedTo = exitPt; }
+    // A permitted route must start by the exit point and may go on past it. Its airways come after the SID point, so
+    // when the exit is the route's first point they may start just after it
+    size_t maxStart = SIZE_MAX;
+    if (cut != filed.end()) {
+        size_t at = (size_t)(cut - filed.begin()), first = !filed.empty() && IsProcedureName(filed.front()) ? 1 : 0;
+        maxStart = at <= first ? first + 1 : at;
+        filed.erase(cut + 1, filed.end()); r.checkedTo = exitPt;
+    }
     bool hasDct = false;
     for (const auto& raw : SplitWs(f.route)) {
         std::string t = Upper(raw);
@@ -299,7 +311,7 @@ inline Result Check(const Rules& rules, const Flight& f) {
         auto own = ar.sids.find(point);
         if (own != ar.sids.end()) {
             for (const auto& c : own->second)
-                if (Fits(c, suffix, dest, filed, hasDct, viaDest, viaAirway)) return decide(point, c);
+                if (Fits(c, suffix, dest, whole, hasDct, viaDest, viaAirway, maxStart)) return decide(point, c);
             r.sidPoint = point;
             auto runs = PermittedRuns(ar, { point }, dest);
             return fail(Fail::Sid, runs.empty() ? "no rule for SID " + point + " covers destination " + dest + "."
@@ -318,13 +330,13 @@ inline Result Check(const Rules& rules, const Flight& f) {
     std::string sfx = r.noSid ? std::string() : suffix;
     for (const std::string* key : onRoute)
         for (const auto& c : ar.sids.at(*key))
-            if (Fits(c, sfx, dest, filed, hasDct, viaDest, viaAirway)) return decide(*key, c);
+            if (Fits(c, sfx, dest, whole, hasDct, viaDest, viaAirway, maxStart)) return decide(*key, c);
     for (const auto& key : ar.order) {
         bool seen = false;
         for (const std::string* k : onRoute) if (*k == key) seen = true;
         if (seen) continue;
         for (const auto& c : ar.sids.at(key))
-            if (!c.airways.empty() && Fits(c, sfx, dest, filed, hasDct, viaDest, viaAirway)) return decide(key, c);
+            if (!c.airways.empty() && Fits(c, sfx, dest, whole, hasDct, viaDest, viaAirway, maxStart)) return decide(key, c);
     }
     // Nothing fits: the route is wrong (RTE), not the SID. Many airports (all of ORBB's) have no SID rules at all.
     r.byRoute = false;

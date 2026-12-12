@@ -1264,6 +1264,26 @@ int main() {
     CHECK(VsRate(12000) == "+99" && VsRate(-12000) == "-99" && VsRate(INT_MIN) == "-99" && VsRate(INT_MAX) == "+99");
     CHECK(VsIndicator(800) == "+" && VsIndicator(-800) == "-" && VsIndicator(0) == "-" && VsIndicator(30) == "-");
 
+    {   // A permitted route that starts before the first FIR exit found carries on past it (OKKK RIDAP to Europe)
+        auto r = fpc::ParseRules("FPC|OKKK|RIDAP||EVEN|||||M557 TUMAK L602 TASMI||\n");
+        const std::string rte = "RIDAP2F/30R RIDAP M557 TUMAK L602 TASMI/N0460F220 L602 ALPET/N0491F400 L718 DEBNI DCT SEVKU L718 KABAN "
+                                "UL718 ULSAB UG8 GEM UT32 BUK UL602 MAKOL DCT POLUN DCT STEIN DCT LNZ DCT SUBEN DCT AKINI T161 DEBHI DEBHI1A";
+        auto check = [&](const std::string& route, int rfl, const std::string& exit) {
+            fpc::Flight f; f.origin = "OKKK"; f.destination = "LOWW"; f.route = route; f.sid = "RIDAP2F"; f.rflFt = rfl; f.firExit = exit;
+            return fpc::Check(r, f);
+        };
+        for (const char* exit : { "", "RIDAP", "TUMAK", "TASMI", "ALPET" }) CHECK(check(rte, 40000, exit).Passed());
+        std::string twice = rte;
+        twice.replace(twice.find("TASMI/N0460F220 L602"), 20, "TASMI/N0460F220 L602 TASMI L602");
+        CHECK(check(twice, 40000, "TUMAK").Passed());
+        std::string wrong = rte;
+        wrong.replace(wrong.find("M557"), 4, "M999");
+        CHECK(!check(wrong, 40000, "TUMAK").Passed());
+        auto odd = check(rte, 39000, "TUMAK");
+        CHECK(odd.fails.size() == 1 && odd.fails[0] == fpc::Fail::Direction);
+        CHECK(!check("RIDAP2F RIDAP M557 TUMAK", 40000, "TUMAK").Passed());   // stops short of the permitted route
+    }
+
     {   // TopSky's colours (the vertical speed items)
         auto c = ParseTopSkyColours("Setup_COOPANS=1\r\nColor_Assumed=225,225,179\r\nColor_Concerned=110,153,110\n"
                                     "color_REDUNDANT = 185, 140, 89\nColor_Informed=275,125,175\nColor_Bad=1,2\n"
