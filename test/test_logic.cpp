@@ -269,7 +269,7 @@ int main() {
         Flight g = f; g.rflFt = 36000;
         r = Check(rules, g);
         CHECK(!r.Passed() && r.fails.size() == 1 && r.fails[0] == Fail::Direction && std::string(Code(r.fails[0])) == "E/O");
-        CHECK(Explain(r, g).find("\nE/O - Level direction: FL360 is even, this route needs an odd level.") != std::string::npos);
+        CHECK(Explain(r, g).find(" E/O - Level direction: FL360 is even, this route needs an odd level.") != std::string::npos);
         g = f; g.sid = "";                                          // no SID set yet (no runway): checked by the route
         r = Check(rules, g);
         CHECK(r.Passed() && r.byRoute && r.sidPoint == "SESRU" && Explain(r, g).find("no SID set") != std::string::npos);
@@ -279,7 +279,7 @@ int main() {
         g = f; g.sid = ""; g.route = "XYZ UL999 ABC";               // no SID and no rule fits the route: RTE
         r = Check(rules, g);
         CHECK(r.fails.size() == 1 && r.fails[0] == Fail::Route && std::string(Code(r.fails[0])) == "RTE");
-        CHECK(Explain(r, g).find("\nRTE - Route: Filed XYZ UL999 ABC, which joins none of the permitted routes. Permitted: M677 / G669.") != std::string::npos);
+        CHECK(Explain(r, g).find(" RTE - Route: Filed XYZ UL999 ABC, which joins none of the permitted routes. Permitted: M677 / G669.") != std::string::npos);
         g = f; g.sid = "ABCDE1A"; g.route = "ABCDE1A ABCDE UL999 XYZ";   // a SID with no rules, a route no rule fits
         r = Check(rules, g);
         CHECK(r.fails.size() == 1 && r.fails[0] == Fail::Route && Explain(r, g).find("SID ABCDE has no rules of its own") != std::string::npos);
@@ -352,13 +352,13 @@ int main() {
         o.route = "NOLDO UM999 PAXAT";                              // no rule fits: the route is wrong (ORBI has no SIDs)
         r = Check(real, o);
         CHECK(r.fails.size() == 1 && r.fails[0] == Fail::Route);
-        CHECK(Explain(r, o) == "ORBI -> LTBA FL330: failed.\n"
+        CHECK(Explain(r, o) == "ORBI -> LTBA FL330: failed. "
                                "RTE - Route: Expected B411 after NOLDO, found UM999. Permitted: NOLDO B411 PAXAT / "
-                               "NAMDI M860 NINVA / TAGRU L718 KABAN.\n"
-                               "Check the SRD as well: KWIQ menu > SRD Search, with the aircraft selected.");
-        {   // only a failed result points to the SRD
+                               "NAMDI M860 NINVA / TAGRU L718 KABAN.");
+        {   // one message, no separate SRD reminder
             Flight ok = o; ok.route = "NOLDO B411 PAXAT";
             CHECK(Check(real, ok).Passed() && Explain(Check(real, ok), ok).find("SRD") == std::string::npos);
+            CHECK(Explain(r, o).find('\n') == std::string::npos && Explain(r, o).find("SRD") == std::string::npos);
         }
         {   // as the UK's VFPC: where the route leaves the nearest permitted one, those from the same point first
             const std::vector<std::vector<std::string>> runs = {

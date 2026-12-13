@@ -1410,9 +1410,8 @@ private:
                 msg = "EVT (green): on today's event route. " + msg;
         }
         if (fpcDisabled_.count(fp.GetCallsign())) msg += " Disabled for this flight: Enable in Open FPC menu to show it again.";
-        // its own chat tab, "KWIQ FPC", opened when it is not open yet: the summary, then a line per failure
-        for (const auto& line : kwiq::SplitChar(msg, '\n'))
-            DisplayUserMessage("KWIQ FPC", fp.GetCallsign(), line.c_str(), true, true, false, false, false);
+        // its own chat tab, "KWIQ FPC", opened when it is not open yet: one message per aircraft
+        DisplayUserMessage("KWIQ FPC", fp.GetCallsign(), msg.c_str(), true, true, false, false, false);
     }
 
     // VFPC's "Check FP" menu (analyzeFP.cpp OnFunctionCall): Show Checks explains the result; Disable
