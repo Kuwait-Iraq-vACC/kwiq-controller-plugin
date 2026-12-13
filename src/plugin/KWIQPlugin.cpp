@@ -1317,6 +1317,13 @@ private:
         f.capability = d.GetCapibilities();
         f.vfr = std::strcmp(d.GetPlanType(), "V") == 0;
         f.firExit = firExit;
+        if (!firExit.empty()) {                              // the airway the route reaches it on
+            EuroScopePlugIn::CFlightPlanExtractedRoute er = fp.GetExtractedRoute();
+            for (int i = 1, n = er.GetPointsNumber(); i < n; i++) {
+                const char* name = er.GetPointName(i);
+                if (name && firExit == name) { const char* a = er.GetPointAirwayName(i); f.exitAirway = a ? a : ""; break; }
+            }
+        }
         return f;
     }
     // ---- FIR exit (UK Controller Plugin: CachedAircraftFirExitGenerator) ----------------------

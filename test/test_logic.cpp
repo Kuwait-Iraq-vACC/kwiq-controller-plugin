@@ -1264,6 +1264,20 @@ int main() {
     CHECK(VsRate(12000) == "+99" && VsRate(-12000) == "-99" && VsRate(INT_MIN) == "-99" && VsRate(INT_MAX) == "+99");
     CHECK(VsIndicator(800) == "+" && VsIndicator(-800) == "-" && VsIndicator(0) == "-" && VsIndicator(30) == "-");
 
+    {   // An exit point the airway passes without it being filed (ORBI, 13 Dec: IAW126 NOLDO B411 SAV)
+        auto r = fpc::ParseRules("FPC|ORBI|BGD||ANY|||||NOLDO B411 PAXAT||\nFPC|ORBI|BGD||ANY|||||DELMI G202 MODIK||\n");
+        auto check = [&](const std::string& route, const std::string& exit, const std::string& awy) {
+            fpc::Flight f; f.origin = "ORBI"; f.destination = "OIIE"; f.route = route; f.rflFt = 35000;
+            f.firExit = exit; f.exitAirway = awy;
+            return fpc::Check(r, f);
+        };
+        CHECK(check("BGD DCT NOLDO B411 SAV", "PAXAT", "B411").Passed());
+        CHECK(check("BGD DCT NOLDO B411 PAXAT B411 SAV", "PAXAT", "B411").Passed());       // filed, as before
+        CHECK(check("BGD DCT DELMI G202 TAN T1CDAL", "MODIK", "G202").Passed());
+        CHECK(!check("BGD DCT NOLDO B411 SAV", "PAXAT", "").Passed());                      // EuroScope gave no airway
+        CHECK(!check("BGD DCT NOLDO B411 MID UL123 SAV", "PAXAT", "UL123").Passed());       // reached on another airway
+        CHECK(!check("BGD DCT NOLDO B411", "PAXAT", "B411").Passed());                      // nothing after the airway
+    }
     {   // A permitted route that starts before the first FIR exit found carries on past it (OKKK RIDAP to Europe)
         auto r = fpc::ParseRules("FPC|OKKK|RIDAP||EVEN|||||M557 TUMAK L602 TASMI||\n");
         const std::string rte = "RIDAP2F/30R RIDAP M557 TUMAK L602 TASMI/N0460F220 L602 ALPET/N0491F400 L718 DEBNI DCT SEVKU L718 KABAN "

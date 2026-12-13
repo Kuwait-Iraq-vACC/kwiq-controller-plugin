@@ -78,6 +78,7 @@ struct Flight {
     char capability = 0;                                // EuroScope's equipment code
     bool vfr = false;
     std::string firExit;                                // the first FIR exit point on the route: only checked up to it
+    std::string exitAirway;                             // EuroScope's airway into firExit (NOLDO B411 SAV passes PAXAT on B411)
 };
 enum class Fail { Sid, Route, Engine, Direction, Min, Max, Forbidden, Navigation };
 // VFPC's tag codes
@@ -281,7 +282,20 @@ inline Result Check(const Rules& rules, const Flight& f) {
     std::string dest = Upper(f.destination), viaDest, viaAirway;
     // The route only up to the first FIR exit point: what comes after it is not the vACC's to check
     std::string exitPt = Upper(Trim(f.firExit));
-    const auto whole = NormaliseRoute(f.route);
+    auto route = NormaliseRoute(f.route);
+    // An exit point the airway passes without it being filed (NOLDO B411 SAV) is put in as if it were
+    // (NOLDO B411 PAXAT B411 SAV), as controllers did by hand
+    std::string impliedVia;
+    std::string exitAwy = Upper(Trim(f.exitAirway));
+    if (!exitPt.empty() && !exitAwy.empty() && std::find(route.begin(), route.end(), exitPt) == route.end()) {
+        // shortcut: the airway's first filed use, a route that files it twice before the exit would need its segment
+        auto awy = std::find(route.begin(), route.end(), exitAwy);
+        if (awy != route.end() && awy != route.begin() && awy + 1 != route.end()) {
+            route.insert(awy + 1, { exitPt, exitAwy });
+            impliedVia = exitAwy;
+        }
+    }
+    const auto whole = route;
     auto filed = whole;
     auto cut = exitPt.empty() ? filed.end() : std::find(filed.begin(), filed.end(), exitPt);
     // A permitted route must start by the exit point and may go on past it. Its airways come after the SID point, so
@@ -295,6 +309,7 @@ inline Result Check(const Rules& rules, const Flight& f) {
     bool hasDct = false;
     for (const auto& raw : SplitWs(f.route)) {
         std::string t = Upper(raw);
+        if (!impliedVia.empty() && t == impliedVia) break;   // the exit is on this airway
         if (t == "DCT") { hasDct = true; break; }
         if (!r.checkedTo.empty() && t.substr(0, t.find('/')) == r.checkedTo) break;
     }
