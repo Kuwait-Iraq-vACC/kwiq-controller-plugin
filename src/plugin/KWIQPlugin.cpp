@@ -1312,7 +1312,7 @@ private:
         f.destination = d.GetDestination();
         f.route = d.GetRoute();
         f.sid = d.GetSidName();
-        f.rflFt = d.GetFinalAltitude();
+        f.rflFt = fp.GetFinalAltitude();                   // the RFL a controller set, else the filed level (#118)
         f.engine = d.GetEngineType();
         f.capability = d.GetCapibilities();
         f.vfr = std::strcmp(d.GetPlanType(), "V") == 0;
